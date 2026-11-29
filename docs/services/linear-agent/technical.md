@@ -789,7 +789,7 @@ The client is split into three focused modules:
 - Auto-trigger code task fires on first assignment (null -> non-null assignee) while state is `backlog` or `unstarted` AND issue has a `planning-task` or `code-task` label
 - Auto-trigger selects prompt based on label: execution prompt (code-task) or enrichment prompt (planning-task)
 - Webhook fan-out syncs ALL connected users per team — `Promise.allSettled` ensures one user's failure does not block others
-- Comment webhooks determine teamId from the synced issue; issues without a teamId (synced before teamId was added) skip signature validation
+- Comment webhooks determine the team ID from the synced issue and return HTTP 401 if the issue is absent or its team ID is empty. An absent issue is logged locally without a Sentry alert.
 - `findLinearIssueById` uses a field query without userId scoping — in multi-user scenarios where two users have the same issue synced, it returns whichever document Firestore returns first
 - Internal issue endpoints (`/internal/issues/*` and `/internal/linear/issues/*`) require both `X-Internal-Auth` and `X-User-Id` headers
 - The `/internal/linear/issues/:issueId/metadata` endpoint resolves label names to IDs using `listIssueLabels` — unknown label names are silently dropped, and the dropped labels are reported in the response
