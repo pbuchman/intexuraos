@@ -17,8 +17,21 @@ const compatibilityJob =
   workflow.split('  deploy-home-prod-compatibility:\n')[1]?.split('  deploy-home-prod:\n')[0] ?? '';
 const hostedJob =
   workflow.split('  deploy-home-prod:\n')[1]?.split('  deploy-retained-gcp:\n')[0] ?? '';
+const hostedPreparation =
+  hostedJob
+    .split('      - name: Prepare exact development release intent\n')[1]
+    ?.split('      - name: Register Home PROD deployment')[0] ?? '';
+const workflowSha = 'a'.repeat(40);
 
 describe('Home PROD workflow admission', () => {
+  it('passes the optional expected SHA to the shell through a fixed environment variable', () => {
+    expect(workflow).toMatch(/^ {6}expected_sha:\n(?: {8}[^\n]+\n)* {8}required: false$/mu);
+    for (const job of [compatibilityJob, hostedJob]) {
+      expect(job).toContain('      EXPECTED_SHA: ${{ inputs.expected_sha }}');
+      expect(job.match(/\$\{\{ inputs\.expected_sha \}\}/gu)).toHaveLength(1);
+    }
+  });
+
   it('selects exactly one release path from the configured broker App ID', () => {
     expect(compatibilityJob).toContain(
       "if: ${{ inputs.target == 'home-prod' && vars.HOME_PROD_BROKER_APP_ID == '' }}"
@@ -40,13 +53,30 @@ describe('Home PROD workflow admission', () => {
 
   it.each([
     { ref: 'development', pin: '5', runner: 'home-dev', gate: 0, expected: 0 },
+    {
+      ref: 'development',
+      pin: '5',
+      runner: 'home-dev',
+      gate: 0,
+      expected: 0,
+      expectedSha: workflowSha,
+    },
+    {
+      ref: 'development',
+      pin: '5',
+      runner: 'home-dev',
+      gate: 0,
+      expected: 1,
+      expectedSha: 'b'.repeat(40),
+    },
+    { ref: 'development', pin: '5', runner: 'home-dev', gate: 0, expected: 1, expectedSha: '*' },
     { ref: 'main', pin: '5', runner: 'home-dev', gate: 0, expected: 1 },
     { ref: 'development', pin: '4', runner: 'home-dev', gate: 0, expected: 1 },
     { ref: 'development', pin: '5', runner: 'other', gate: 0, expected: 1 },
     { ref: 'development', pin: '5', runner: 'home-dev', gate: 42, expected: 42 },
   ])(
-    'submits the run and attempt to the host from $ref pin $pin runner $runner and returns the gate result $gate',
-    ({ ref, pin, runner, gate, expected }) => {
+    'admits compatibility requests from $ref with package $pin, runner $runner and expected SHA $expectedSha (status $expected)',
+    ({ ref, pin, runner, gate, expected, expectedSha }) => {
       const step = compatibilityJob.split('      - name: Activate admitted release\n')[1];
       if (!step) throw new Error('missing host admission request');
       const client = '/usr/local/bin/intexuraos-home-prod-request';
@@ -64,6 +94,8 @@ describe('Home PROD workflow admission', () => {
             PATH: '/usr/bin:/bin',
             RUNNER_NAME: runner,
             GITHUB_REF: `refs/heads/${ref}`,
+            GITHUB_SHA: workflowSha,
+            EXPECTED_SHA: expectedSha,
             PROD_SECRET_PACKAGE_VERSION: pin,
             GITHUB_RUN_ID: '91',
             GITHUB_RUN_ATTEMPT: '2',
@@ -77,14 +109,66 @@ describe('Home PROD workflow admission', () => {
     }
   );
 
+  it.each([
+    { expectedSha: '', status: 0 },
+    { expectedSha: workflowSha, status: 0 },
+    { expectedSha: 'b'.repeat(40), status: 1 },
+    { expectedSha: '*', status: 1 },
+  ])(
+    'admits hosted requests with expected SHA "$expectedSha" (status $status)',
+    ({ expectedSha, status }) => {
+      expect(hostedPreparation).toContain('run: |\n');
+      const mock = `gh() {
+      case "$*" in
+        */git/ref/heads/development*) echo "$GITHUB_SHA" ;;
+        */contents/config/environments/secret-packages.json*) echo '{"schemaVersion":1,"packages":{"prod":{"stableVersion":5}}}' ;;
+        */actions/workflows/ci.yml/runs*) echo "$CI_RUNS" ;;
+        *) return 42 ;;
+      esac
+      echo 'called GitHub' >&2
+    }
+    `;
+      const result = spawnSync(
+        deployShell,
+        ['-c', mock + hostedPreparation.slice(hostedPreparation.indexOf('run: |\n') + 7)],
+        {
+          env: {
+            PATH: '/usr/bin:/bin',
+            EXPECTED_SHA: expectedSha,
+            GITHUB_REF: 'refs/heads/development',
+            GITHUB_REPOSITORY: 'fixture/repo',
+            GITHUB_SHA: workflowSha,
+            PROD_SECRET_PACKAGE_VERSION: '5',
+            HOME_PROD_BROKER_APP_ID: '12',
+            CI_RUNS: JSON.stringify({
+              workflow_runs: [
+                {
+                  head_sha: workflowSha,
+                  head_branch: 'development',
+                  head_repository: { full_name: 'fixture/repo' },
+                  event: 'push',
+                  status: 'completed',
+                  conclusion: 'success',
+                },
+              ],
+            }),
+          },
+          encoding: 'utf8',
+        }
+      );
+      expect(result.status).toBe(status);
+      expect(result.stderr.includes('called GitHub')).toBe(status === 0);
+    }
+  );
+
   it('rejects a malformed configured App ID before contacting GitHub', () => {
-    const step = hostedJob
-      .split('      - name: Prepare exact development release intent\n')[1]
-      ?.split('      - name: Register Home PROD deployment')[0];
-    if (!step) throw new Error('missing hosted intent admission');
+    if (!hostedPreparation) throw new Error('missing hosted intent admission');
     const result = spawnSync(
       deployShell,
-      ['-c', 'gh() { exit 42; };\n' + step.slice(step.indexOf('run: |\n') + 7)],
+      [
+        '-c',
+        'gh() { exit 42; };\n' + hostedPreparation.slice(hostedPreparation.indexOf('run: |\n') + 7),
+      ],
       {
         env: {
           PATH: '/usr/bin:/bin',

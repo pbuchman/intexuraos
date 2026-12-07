@@ -13,6 +13,11 @@ on:
           - firestore
           - transcription
           - code-worker
+      expected_sha:
+        description: 'Expected development commit SHA for Home PROD'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -33,12 +38,17 @@ jobs:
     permissions: {}
     env:
       PROD_SECRET_PACKAGE_VERSION: ${{ vars.PROD_SECRET_PACKAGE_VERSION }}
+      EXPECTED_SHA: ${{ inputs.expected_sha }}
     steps:
       - name: Activate admitted release
         run: |
           set -euo pipefail
           [[ "$RUNNER_NAME" == 'home-dev' ]]
           [[ "$GITHUB_REF" == 'refs/heads/development' ]]
+          if [[ -n "${EXPECTED_SHA:-}" && "$EXPECTED_SHA" != "$GITHUB_SHA" ]]; then
+            echo '::error::This run does not match the requested development SHA.' >&2
+            exit 1
+          fi
           [[ "$PROD_SECRET_PACKAGE_VERSION" == '5' ]]
           /usr/local/bin/intexuraos-home-prod-request "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
 
@@ -58,6 +68,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       PROD_SECRET_PACKAGE_VERSION: ${{ vars.PROD_SECRET_PACKAGE_VERSION }}
       HOME_PROD_BROKER_APP_ID: ${{ vars.HOME_PROD_BROKER_APP_ID }}
+      EXPECTED_SHA: ${{ inputs.expected_sha }}
 
     steps:
       - name: Prepare exact development release intent
@@ -65,6 +76,10 @@ jobs:
           set -euo pipefail
           [[ "$GITHUB_REF" == refs/heads/development ]]
           [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          if [[ -n "${EXPECTED_SHA:-}" && "$EXPECTED_SHA" != "$GITHUB_SHA" ]]; then
+            echo '::error::This run does not match the requested development SHA.' >&2
+            exit 1
+          fi
           [[ "$PROD_SECRET_PACKAGE_VERSION" =~ ^[1-9][0-9]*$ ]]
           [[ "$HOME_PROD_BROKER_APP_ID" =~ ^[1-9][0-9]*$ ]]
           api="repos/${GITHUB_REPOSITORY}"

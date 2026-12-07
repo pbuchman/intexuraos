@@ -72,6 +72,15 @@ change persistent infrastructure.
    internal tokens, or private request bodies.
 
 Use **Actions → Deploy → Run workflow** on `development` with target `home-prod`.
+Supply the reviewed 40-character commit SHA in the optional `expected_sha`
+field to make the run fail before submitting a request if GitHub resolves
+`development` to a different commit. The CLI command uses `reviewed_sha`, the
+development commit verified during pre-deploy.
+
+```bash
+gh workflow run deploy.yml --ref development -f target=home-prod -f expected_sha="$reviewed_sha"
+```
+
 Before the first signer-aware release, drain the original runner and install the
 isolated transition runner, root-owned release service and dedicated code-agent
 unit through the host runbook. The transition job uses package version `5`.
@@ -98,6 +107,10 @@ The unprivileged driver then builds an isolated candidate, validates its exact
 17-app `basic` or 19-app `full` loopback runtime from the package's validated
 `INTEXURAOS_PROD_PROFILE`, builds the matching web candidate, and checks reserved-port
 ownership before changing active links or stopping PM2.
+
+Before dispatching a revised `deploy.yml` through the hosted broker, follow
+`pbuchman-dev/machine-setup/phase-5-ci-runner.md` to install the independently
+reviewed SHA-256 digest in the host policy.
 
 Candidate rejection leaves the active runtime, links, and secret projection
 unchanged. Once activation starts, the driver removes the saved PM2 dump before
