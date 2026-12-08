@@ -893,12 +893,16 @@ export class ProcessWebhookEventUseCase {
         });
         return;
       }
-      notificationContext = await this.deps.notificationDeliveryRepository.consume({
-        marker: match[1] as string,
-        userId,
-        messageId: waMessageId,
-        now: new Date().toISOString(),
-      });
+      try {
+        notificationContext = await this.deps.notificationDeliveryRepository.consume({
+          marker: match[1] as string,
+          userId,
+          messageId: waMessageId,
+          now: new Date().toISOString(),
+        });
+      } catch {
+        throw new RetryableWebhookProcessingError('Failed to correlate notification ingress');
+      }
       if (notificationContext === null) {
         await webhookEventRepository.updateEventStatus(savedEvent.id, 'ignored', {
           ignoredReason: {

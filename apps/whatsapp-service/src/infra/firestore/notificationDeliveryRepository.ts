@@ -123,6 +123,7 @@ export function createNotificationDeliveryRepository(): NotificationDeliveryRepo
       const ref = db.collection(MARKERS_COLLECTION).doc(runKey(input));
       return await db.runTransaction(async (tx) => {
         const existing = await tx.get(ref);
+        // Matrix retries reuse the run's marker, original validity and consumed message ID.
         if (existing.exists) return { marker: (existing.data() as MarkerDoc).marker };
         const marker = randomBytes(32).toString('hex');
         tx.set(ref, {

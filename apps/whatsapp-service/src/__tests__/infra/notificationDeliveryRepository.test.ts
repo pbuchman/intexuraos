@@ -43,7 +43,13 @@ describe('notification delivery correlation and receipts', () => {
     });
     expect(registered.marker).toMatch(/^[a-f0-9]{64}$/u);
     expect(
-      await repo.register({ userId: 'u', source: 'calendar', runId: 'r', scheduledFor: now, now })
+      await repo.register({
+        userId: 'u',
+        source: 'calendar',
+        runId: 'r',
+        scheduledFor: now,
+        now: '2026-10-12T14:30:00.000Z',
+      })
     ).toEqual(registered);
     expect(
       await repo.consume({ marker: registered.marker, userId: 'other', messageId: 'm', now })
@@ -53,7 +59,7 @@ describe('notification delivery correlation and receipts', () => {
         marker: registered.marker,
         userId: 'u',
         messageId: 'm',
-        now: '2026-10-13T13:30:00.000Z',
+        now: '2026-10-12T19:30:00.000Z',
       })
     ).toBeNull();
     expect(

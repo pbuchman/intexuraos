@@ -43,11 +43,13 @@ flowchart LR
 - `GET /schedules/calendar-daily-lookahead` reads the authenticated user’s schedule and delivery status.
 - `PUT /schedules/calendar-daily-lookahead` accepts `enabled`, `localTime`, and `timeZone`; `localTime` must fall on a 15-minute boundary.
 - `POST /internal/calendar/schedules/tick` claims due schedules with leases and sends the fixed next-24-hours calendar request through WhatsApp’s Matrix outbound path with `startNewSession: true`.
-- Scheduling follows the configured IANA zone, including DST. A per-schedule/local-date idempotency key prevents duplicate outbound requests; transport failures retry after 15 minutes, while setup-required outcomes are recorded without that transient retry.
+- Scheduling follows the configured IANA zone, including DST. The initial Matrix transaction uses a per-schedule/local-date idempotency key. A failed submission is eligible for retry after 15 minutes. A setup-required result waits until the next daily occurrence.
 
 The lookahead window starts at actual processing time, rather than replaying the original scheduled window. The settings response separates `delivery` (Matrix readiness) from `latestRun` and `operationalState` (`never`, `pending`, `delivered`, or `failed` for an existing schedule). `latestRun.status: sent` records Matrix acceptance, not final WhatsApp delivery. Its independent `deliveryStatus`, `stage`, and optional `deliveredAt` track the correlated reply.
 
 Stages are `trigger_pending`, `awaiting_ingress`, `processing`, `awaiting_delivery`, `delivered`, and `failed`. Each tick observes existing run receipts before claiming new work. Final delivery requires every final reply part to be confirmed delivered or read; acknowledgments do not satisfy it. A still-pending run expires after six hours with `DELIVERY_EXPIRED`.
+
+If Matrix accepts a scheduled prompt and WhatsApp still reports `awaiting_ingress`, the scheduler can submit up to two additional Matrix transactions. They become eligible 5 and 20 minutes after initial Matrix acceptance, at least 10 minutes apart. On the normal 15-minute cadence they typically run on the next two ticks. Eligibility ends after 50 minutes. The run stores a digest of its original request. Runs created before this change and runs whose request can no longer be reconstructed continue with receipt checks only. Each attempt uses its own Matrix transaction ID and the original notification marker. The WhatsApp service binds the marker to the first inbound message that claims it. A late copy carrying another WhatsApp message ID cannot start a second calendar request. Once WhatsApp reports processing or delivery, the scheduler continues checking receipts without resending the prompt.
 
 ### Operational Monitoring
 

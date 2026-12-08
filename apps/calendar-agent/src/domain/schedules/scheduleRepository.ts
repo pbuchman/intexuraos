@@ -1,5 +1,6 @@
 import type { Result } from '@intexuraos/common-core';
 import type { CalendarError } from '../errors.js';
+import type { LookaheadTrigger } from './lookaheadTrigger.js';
 import type {
   CalendarSchedule,
   CalendarScheduleRun,
@@ -23,6 +24,7 @@ export interface MarkRunSentInput {
   startedAt: string;
   finishedAt: string;
   matrixEventId: string;
+  triggerDigest?: string;
   nextRunAt: string;
 }
 
@@ -39,7 +41,23 @@ export interface MarkRunFailedInput {
   nextRunAt: string;
 }
 
+export interface ClaimedIngressRetry {
+  attempt: number;
+  token: string;
+  expiresAt: string;
+  trigger: LookaheadTrigger;
+}
+
 export interface CalendarScheduleRepository {
+  claimIngressRetry?(input: {
+    runId: string;
+    scheduleId: string;
+    now: string;
+  }): Promise<Result<ClaimedIngressRetry | null, CalendarError>>;
+  finishIngressRetry?(input: {
+    runId: string;
+    token: string;
+  }): Promise<Result<void, CalendarError>>;
   listPendingRuns?(now: string): Promise<Result<CalendarScheduleRun[], CalendarError>>;
   markRunDelivery?(input: {
     run: CalendarScheduleRun;

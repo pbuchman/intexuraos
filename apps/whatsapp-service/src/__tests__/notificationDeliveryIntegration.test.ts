@@ -84,6 +84,58 @@ describe('notification transport boundary', () => {
       schemaVersion: 1,
     });
   }
+  async function sendCalendarTrigger(idempotencyKey: string): Promise<string> {
+    const response = await ctx.app.inject({
+      method: 'POST',
+      url: '/internal/whatsapp/private/outbound-matrix-messages',
+      headers: { 'x-internal-auth': 'test-internal-token' },
+      payload: {
+        userId: 'user-123',
+        text: 'next 24 hours',
+        startNewSession: true,
+        idempotencyKey,
+        scheduledFor: '2026-10-12T13:30:00.000Z',
+        notificationContext: { source, runId, phase: 'ack' },
+      },
+    });
+    expect(response.statusCode).toBe(200);
+    const outbound = ctx.matrixOutboundGateway.sendCalls.find(
+      (call) => call.idempotencyKey === idempotencyKey
+    );
+    if (outbound === undefined) throw new Error('Matrix message was not sent');
+    return outbound.text;
+  }
+  async function receiveTrigger(body: string, messageId: string): Promise<string> {
+    const payload = createWebhookPayload() as WebhookPayload;
+    const message = payload.entry[0]?.changes[0]?.value.messages?.[0];
+    if (message === undefined) throw new Error('Missing fixture message');
+    message.id = messageId;
+    message.text = { body };
+    expect(await receive(payload)).toBe(200);
+    const queued = ctx.eventPublisher.getWebhookProcessEvents().at(-1);
+    if (queued === undefined) throw new Error('Webhook processing was not queued');
+    return queued.eventId;
+  }
+  async function processTrigger(eventId: string): Promise<number> {
+    const queued = ctx.eventPublisher
+      .getWebhookProcessEvents()
+      .find((event) => event.eventId === eventId);
+    if (queued === undefined) throw new Error('Missing queued webhook');
+    const response = await ctx.app.inject({
+      method: 'POST',
+      url: '/internal/whatsapp/pubsub/process-webhook',
+      headers: { 'x-internal-auth': 'test-internal-token' },
+      payload: {
+        message: {
+          data: Buffer.from(JSON.stringify(queued)).toString('base64'),
+          messageId: eventId,
+          publishTime: new Date().toISOString(),
+        },
+        subscription: 'test',
+      },
+    });
+    return response.statusCode;
+  }
   function heartbeat(): NonNullable<ReturnType<typeof getServices>['jobHeartbeatStore']> {
     return {
       start: vi
@@ -178,65 +230,98 @@ describe('notification transport boundary', () => {
     expect(spy).not.toHaveBeenCalled();
   });
   it('registers before Matrix send, strips the marker on authenticated ingestion and preserves run context', async () => {
-    ctx.privateWhatsAppRepository.setAccount({
-      id: 'user-123',
-      userId: 'user-123',
-      sourceAccountId: 'private-source',
-      phoneNumberNormalized: '15551234567',
-      displayName: 'User',
-      status: 'active',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      schemaVersion: 1,
-    });
+    activateMatrixAccount();
     ctx.userMappingRepository.setMappingForPhone('15551234567', 'user-123');
-    const send = await ctx.app.inject({
-      method: 'POST',
-      url: '/internal/whatsapp/private/outbound-matrix-messages',
-      headers: { 'x-internal-auth': 'test-internal-token' },
-      payload: {
-        userId: 'user-123',
-        text: 'next 24 hours',
-        startNewSession: true,
-        idempotencyKey: 'calendar:schedule:2026-10-12',
-        scheduledFor: new Date().toISOString(),
-        notificationContext: { source, runId, phase: 'ack' },
-      },
-    });
-    expect(send.statusCode).toBe(200);
-    const outbound = ctx.matrixOutboundGateway.sendCalls[0];
-    expect(outbound?.text).toMatch(/\n\[intex-notification:[a-f0-9]{64}\]$/u);
-    const incoming = createWebhookPayload() as WebhookPayload;
-    const message = incoming.entry[0]?.changes[0]?.value.messages?.[0];
-    if (message === undefined || outbound === undefined) throw new Error('missing message');
-    message.text = { body: outbound.text };
-    expect(await receive(incoming)).toBe(200);
-    const saved = ctx.webhookEventRepository.getAll()[0];
-    if (saved === undefined) throw new Error('missing saved event');
-    const process = await ctx.app.inject({
-      method: 'POST',
-      url: '/internal/whatsapp/pubsub/process-webhook',
-      headers: { 'x-internal-auth': 'test-internal-token' },
-      payload: {
-        message: {
-          data: Buffer.from(
-            JSON.stringify({
-              type: 'whatsapp.webhook.process',
-              eventId: saved.id,
-              payload: JSON.stringify(incoming),
-              phoneNumberId,
-            })
-          ).toString('base64'),
-          messageId: 'ingest',
-          publishTime: new Date().toISOString(),
-        },
-        subscription: 'test',
-      },
-    });
-    expect(process.statusCode).toBe(200);
+    const outbound = await sendCalendarTrigger('calendar:schedule:2026-10-12');
+    expect(outbound).toMatch(/\n\[intex-notification:[a-f0-9]{64}\]$/u);
+    const eventId = await receiveTrigger(outbound, 'wamid.original');
+    expect(await processTrigger(eventId)).toBe(200);
     const ingest = ctx.eventPublisher.getIntexMessageIngestEvents()[0];
     expect(ingest?.text).toBe('new session: next 24 hours');
     expect(ingest?.notificationContext).toEqual({ source, runId, phase: 'ack' });
+  });
+  it('preserves consumed ownership when a Matrix retry races with ingress observation', async () => {
+    activateMatrixAccount();
+    ctx.userMappingRepository.setMappingForPhone('15551234567', 'user-123');
+    const original = await sendCalendarTrigger('calendar:initial');
+    const originalEventId = await receiveTrigger(original, 'wamid.original');
+    expect(await processTrigger(originalEventId)).toBe(200);
+
+    getServices().notificationDeliveryRepository = createNotificationDeliveryRepository();
+    const retry = await sendCalendarTrigger('calendar:retry');
+    expect(retry).toBe(original);
+    const retryEventId = await receiveTrigger(retry, 'wamid.retry');
+    expect(await processTrigger(retryEventId)).toBe(200);
+
+    expect(ctx.eventPublisher.getIntexMessageIngestEvents()).toEqual([
+      expect.objectContaining({
+        messageId: 'wamid.original',
+        notificationContext: { source, runId, phase: 'ack' },
+      }),
+    ]);
+  });
+  it('lets only one of two concurrent transport deliveries enqueue a tracked ingest', async () => {
+    activateMatrixAccount();
+    ctx.userMappingRepository.setMappingForPhone('15551234567', 'user-123');
+    const original = await sendCalendarTrigger('calendar:initial');
+    getServices().notificationDeliveryRepository = createNotificationDeliveryRepository();
+    const retry = await sendCalendarTrigger('calendar:retry');
+    expect(retry).toBe(original);
+    const originalEventId = await receiveTrigger(original, 'wamid.original');
+    const retryEventId = await receiveTrigger(retry, 'wamid.retry');
+
+    expect(
+      await Promise.all([processTrigger(originalEventId), processTrigger(retryEventId)])
+    ).toEqual([200, 200]);
+
+    expect(ctx.eventPublisher.getIntexMessageIngestEvents()).toEqual([
+      expect.objectContaining({
+        text: 'new session: next 24 hours',
+        notificationContext: { source, runId, phase: 'ack' },
+      }),
+    ]);
+    const ignored = ctx.webhookEventRepository.getAll().find((event) => event.status === 'ignored');
+    expect(ignored?.ignoredReason?.code).toBe('INVALID_NOTIFICATION_MARKER');
+  });
+  it('keeps marker storage failure retryable for the same persisted webhook', async () => {
+    activateMatrixAccount();
+    ctx.userMappingRepository.setMappingForPhone('15551234567', 'user-123');
+    const outbound = await sendCalendarTrigger('calendar:initial');
+    const eventId = await receiveTrigger(outbound, 'wamid.original');
+    vi.spyOn(getFirestore(), 'runTransaction').mockRejectedValueOnce(new Error('Unavailable'));
+
+    expect(await processTrigger(eventId)).toBe(500);
+    expect(ctx.eventPublisher.getIntexMessageIngestEvents()).toHaveLength(0);
+    expect(await processTrigger(eventId)).toBe(200);
+    expect(ctx.eventPublisher.getIntexMessageIngestEvents()).toEqual([
+      expect.objectContaining({
+        messageId: 'wamid.original',
+        notificationContext: { source, runId, phase: 'ack' },
+      }),
+    ]);
+  });
+  it('recovers a failed publish using the winning WhatsApp message after a late duplicate', async () => {
+    activateMatrixAccount();
+    ctx.userMappingRepository.setMappingForPhone('15551234567', 'user-123');
+    const original = await sendCalendarTrigger('calendar:initial');
+    const retry = await sendCalendarTrigger('calendar:retry');
+    const retryEventId = await receiveTrigger(retry, 'wamid.retry');
+    vi.spyOn(ctx.eventPublisher, 'publishIntexMessageIngest').mockResolvedValueOnce(
+      err({ code: 'INTERNAL_ERROR', message: 'Publish failed' })
+    );
+    expect(await processTrigger(retryEventId)).toBe(500);
+    getServices().notificationDeliveryRepository = createNotificationDeliveryRepository();
+    const lateEventId = await receiveTrigger(original, 'wamid.original');
+    expect(await processTrigger(lateEventId)).toBe(200);
+    expect(ctx.eventPublisher.getIntexMessageIngestEvents()).toHaveLength(0);
+
+    expect(await processTrigger(retryEventId)).toBe(200);
+    expect(ctx.eventPublisher.getIntexMessageIngestEvents()).toEqual([
+      expect.objectContaining({
+        messageId: 'wamid.retry',
+        notificationContext: { source, runId, phase: 'ack' },
+      }),
+    ]);
   });
   async function sendOutbound(
     idempotencyKey = 'receipt-test',

@@ -1,7 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { err, ok } from '@intexuraos/common-core';
 import { createFakeFirestore, resetFirestore, setFirestore, getFirestoreSnapshotCacheDiagnostics } from '@intexuraos/infra-firestore';
 import { createCalendarScheduleRepository } from '../../../infra/firestore/calendarScheduleRepository.js';
-import type { CalendarSchedule } from '../../../domain/index.js';
+import { runDueSchedules, type CalendarSchedule, type WhatsAppScheduleClient } from '../../../domain/index.js';
+import { FakeWhatsAppScheduleClient } from '../../fakes.js';
 
 describe('calendarScheduleRepository', () => {
   let fakeFirestore: ReturnType<typeof createFakeFirestore>;
@@ -31,6 +33,243 @@ describe('calendarScheduleRepository', () => {
   afterEach(() => {
     resetFirestore();
   });
+
+  function lookaheadClient(): FakeWhatsAppScheduleClient & {
+    getNotificationRunState: Mock<NonNullable<WhatsAppScheduleClient['getNotificationRunState']>>;
+  } {
+    return Object.assign(new FakeWhatsAppScheduleClient(), {
+      getNotificationRunState: vi.fn<NonNullable<WhatsAppScheduleClient['getNotificationRunState']>>(
+        async () => ok({ status: 'pending', stage: 'awaiting_ingress' })
+      ),
+    });
+  }
+
+  function tick(
+    now: string,
+    client: ReturnType<typeof lookaheadClient>,
+    owner = now,
+    clock?: () => string
+  ): ReturnType<typeof runDueSchedules> {
+    return runDueSchedules(
+      { now: `2026-07-04T${now}.000Z`, batchSize: 1, leaseOwnerId: owner },
+      {
+        scheduleRepository: createCalendarScheduleRepository(),
+        whatsAppScheduleClient: client,
+        logger: { ...console, warn: vi.fn() },
+        ...(clock === undefined ? {} : { now: clock }),
+      }
+    );
+  }
+
+  it('retries Matrix acceptance without ingress on two 15-minute ticks with the original payload', async () => {
+    const repository = createCalendarScheduleRepository();
+    await repository.upsert(schedule());
+    const client = lookaheadClient();
+    expect(await tick('13:15:10', client)).toEqual({ ok: true, value: { claimed: 1, sent: 1, failed: 0 } });
+
+    const assertRetryKeys = (keys: string[]): void => {
+      expect(client.sendOutboundMatrixMessageCalls.map((call) => call.idempotencyKey)).toEqual(keys);
+    };
+    const initialKey = 'calendar:user-123_calendar_daily_lookahead:2026-07-04';
+    await tick('13:19:00', client);
+    assertRetryKeys([initialKey]);
+
+    await Promise.all([tick('13:30:01', client, 'one'), tick('13:30:01', client, 'two')]);
+    assertRetryKeys([initialKey, `${initialKey}:ingress-retry:1`]);
+    await tick('13:45:01', client);
+    assertRetryKeys([initialKey, `${initialKey}:ingress-retry:1`, `${initialKey}:ingress-retry:2`]);
+    await tick('13:49:01', client);
+    assertRetryKeys([initialKey, `${initialKey}:ingress-retry:1`, `${initialKey}:ingress-retry:2`]);
+    const [initial, ...retries] = client.sendOutboundMatrixMessageCalls;
+    for (const retry of retries) expect(retry).toEqual({ ...initial, idempotencyKey: retry.idempotencyKey });
+    const stored = await repository.getByUserAndTaskType('user-123', 'calendar_daily_lookahead');
+    expect(stored.ok && stored.value).toMatchObject({
+      nextRunAt: '2026-07-05T13:15:00.000Z',
+      latestRun: { deliveryStatus: 'pending', stage: 'awaiting_ingress', matrixEventId: '$event-123' },
+    });
+  });
+
+  it.each(['paused', 'resume cutoff', 'expired', 'changed payload', 'processing', 'failed', 'legacy run'] as const)(
+    'avoids a new Matrix event with %s',
+    async (reason) => {
+      const repository = createCalendarScheduleRepository();
+      await repository.upsert(schedule());
+      const client = lookaheadClient();
+      if (reason === 'legacy run') {
+        await repository.markRunSent({
+          scheduleId: schedule().id, userId: 'user-123', taskType: 'calendar_daily_lookahead',
+          localDate: '2026-07-04', scheduledFor: '2026-07-04T13:15:00.000Z',
+          startedAt: '2026-07-04T13:15:10.000Z', finishedAt: '2026-07-04T13:15:10.000Z',
+          matrixEventId: '$legacy', nextRunAt: '2026-07-05T13:15:00.000Z',
+        });
+      } else {
+        await tick('13:15:10', client);
+      }
+      const nextRunAt = '2026-07-05T13:15:00.000Z';
+      switch (reason) {
+        case 'paused':
+          await repository.upsert(schedule({ status: 'paused', nextRunAt }));
+          break;
+        case 'resume cutoff':
+          await repository.upsert(schedule({ resumeCutoff: '2026-07-04T13:20:00.000Z', nextRunAt }));
+          break;
+        case 'changed payload':
+          await repository.upsert(schedule({ payload: { target: 'intex_agent', prompt: 'New prompt' }, nextRunAt }));
+          break;
+        case 'processing':
+          client.getNotificationRunState.mockResolvedValueOnce(ok({ status: 'pending', stage: 'processing' }));
+          await tick('13:20:10', client);
+          break;
+        case 'failed':
+          client.getNotificationRunState.mockResolvedValueOnce(ok({ status: 'failed', stage: 'failed' }));
+          await tick('13:20:10', client);
+          break;
+      }
+      expect((await tick(reason === 'expired' ? '14:05:10' : '13:30:01', client)).ok).toBe(true);
+      expect(client.sendOutboundMatrixMessageCalls).toHaveLength(reason === 'legacy run' ? 0 : 1);
+    }
+  );
+
+  it('reclaims the same Matrix transaction after an interrupted retry and leaves room for the second opportunity', async () => {
+    await createCalendarScheduleRepository().upsert(schedule());
+    const client = lookaheadClient();
+    const interruptedClient = lookaheadClient();
+    interruptedClient.sendOutboundMatrixMessage = vi.fn(async (message) => {
+      // Matrix may already have accepted the request when the scheduler disappears.
+      await client.sendOutboundMatrixMessage(message);
+      throw new Error('interrupted');
+    });
+    await tick('13:15:10', client);
+    await expect(tick('13:30:01', interruptedClient)).rejects.toThrow('interrupted');
+    await tick('13:30:30', client);
+    expect(client.sendOutboundMatrixMessageCalls).toHaveLength(2);
+    await tick('13:45:01', client);
+    await tick('14:00:01', client);
+    expect(client.sendOutboundMatrixMessageCalls.map((call) => call.idempotencyKey)).toEqual([
+      'calendar:user-123_calendar_daily_lookahead:2026-07-04',
+      'calendar:user-123_calendar_daily_lookahead:2026-07-04:ingress-retry:1',
+      'calendar:user-123_calendar_daily_lookahead:2026-07-04:ingress-retry:1',
+      'calendar:user-123_calendar_daily_lookahead:2026-07-04:ingress-retry:2',
+    ]);
+  });
+
+  it('checks for ingress again once the retry is claimed', async () => {
+    await createCalendarScheduleRepository().upsert(schedule());
+    const client = lookaheadClient();
+    await tick('13:15:10', client);
+    client.getNotificationRunState
+      .mockResolvedValueOnce(ok({ status: 'pending', stage: 'awaiting_ingress' }))
+      .mockResolvedValueOnce(ok({ status: 'pending', stage: 'processing' }));
+    await tick('13:30:01', client);
+    expect(client.sendOutboundMatrixMessageCalls).toHaveLength(1);
+    const stored = await createCalendarScheduleRepository().getByUserAndTaskType('user-123', 'calendar_daily_lookahead');
+    expect(stored.ok && stored.value?.latestRun).toMatchObject({ deliveryStatus: 'pending', stage: 'processing' });
+    await tick('13:45:01', client);
+    expect(client.sendOutboundMatrixMessageCalls).toHaveLength(1);
+  });
+
+  it('spaces the second attempt after a late, unsuccessful first retry', async () => {
+    await createCalendarScheduleRepository().upsert(schedule());
+    const client = lookaheadClient();
+    await tick('13:15:10', client);
+    client.setSendOutboundMatrixMessageResult(err(new Error('temporary Matrix failure')));
+    expect((await tick('13:47:01', client)).ok).toBe(true);
+    expect(client.sendOutboundMatrixMessageCalls).toHaveLength(2);
+    await tick('13:48:01', client);
+    expect(client.sendOutboundMatrixMessageCalls).toHaveLength(2);
+    await tick('14:00:01', client);
+    expect(client.sendOutboundMatrixMessageCalls[2]?.idempotencyKey).toBe(
+      'calendar:user-123_calendar_daily_lookahead:2026-07-04:ingress-retry:2'
+    );
+  });
+
+  it('drops a retry when its window expires during the ingress recheck', async () => {
+    await createCalendarScheduleRepository().upsert(schedule());
+    const client = lookaheadClient();
+    await tick('13:15:10', client);
+    let now = '2026-07-04T14:05:08.000Z';
+    client.getNotificationRunState
+      .mockResolvedValueOnce(ok({ status: 'pending', stage: 'awaiting_ingress' }))
+      .mockImplementationOnce(async () => {
+        now = '2026-07-04T14:05:10.000Z';
+        return ok({ status: 'pending', stage: 'awaiting_ingress' });
+      });
+    await tick('14:05:08', client, 'worker', () => now);
+    expect(client.getNotificationRunState).toHaveBeenCalledTimes(2);
+    expect(client.sendOutboundMatrixMessageCalls).toHaveLength(1);
+  });
+
+  it('rechecks the resume cutoff after reading the pending run', async () => {
+    const repository = createCalendarScheduleRepository();
+    await repository.upsert(schedule());
+    const client = lookaheadClient();
+    await tick('13:15:10', client);
+    client.getNotificationRunState.mockImplementationOnce(async () => {
+      await repository.upsert(schedule({
+        resumeCutoff: '2026-07-04T13:20:00.000Z',
+        nextRunAt: '2026-07-05T13:15:00.000Z',
+      }));
+      return ok({ status: 'pending', stage: 'awaiting_ingress' });
+    });
+    expect((await tick('13:30:01', client)).ok).toBe(true);
+    expect(client.getNotificationRunState).toHaveBeenCalledTimes(1);
+    expect(client.sendOutboundMatrixMessageCalls).toHaveLength(1);
+  });
+
+  it('keeps an expired worker from finishing a subsequently claimed retry', async () => {
+    const repository = createCalendarScheduleRepository();
+    await repository.upsert(schedule());
+    const client = lookaheadClient();
+    await tick('13:15:10', client);
+    const input = {
+      runId: 'user-123_calendar_daily_lookahead_2026-07-04',
+      scheduleId: 'user-123_calendar_daily_lookahead',
+    };
+    const first = await repository.claimIngressRetry?.({ ...input, now: '2026-07-04T13:30:01.000Z' });
+    if (first?.ok !== true || first.value === null) throw new Error('expected initial retry lease');
+    const second = await repository.claimIngressRetry?.({ ...input, now: '2026-07-04T13:32:01.000Z' });
+    expect(second?.ok && second.value).toMatchObject({ attempt: 1 });
+    expect(second?.ok && second.value?.token).not.toBe(first.value.token);
+    await repository.finishIngressRetry?.({ runId: input.runId, token: first.value.token });
+    const reclaimed = await repository.claimIngressRetry?.({ ...input, now: '2026-07-04T13:34:01.000Z' });
+    expect(reclaimed?.ok && reclaimed.value).toMatchObject({ attempt: 1 });
+  });
+
+  it.each(['claim', 'recheck', 'finish'] as const)(
+    'reports a failure during the ingress retry %s',
+    async (operation) => {
+      await createCalendarScheduleRepository().upsert(schedule());
+      const client = lookaheadClient();
+      await tick('13:15:10', client);
+      if (operation === 'claim') {
+        client.getNotificationRunState.mockImplementationOnce(async () => {
+          fakeFirestore.configure({ errorToThrow: new Error('retry claim unavailable') });
+          return ok({ status: 'pending', stage: 'awaiting_ingress' });
+        });
+      } else if (operation === 'recheck') {
+        client.getNotificationRunState
+          .mockResolvedValueOnce(ok({ status: 'pending', stage: 'awaiting_ingress' }))
+          .mockResolvedValueOnce(err(new Error('retry observation unavailable')));
+      } else {
+        const send = client.sendOutboundMatrixMessage.bind(client);
+        client.sendOutboundMatrixMessage = vi.fn(async (message) => {
+          const result = await send(message);
+          fakeFirestore.configure({ errorToThrow: new Error('retry completion unavailable') });
+          return result;
+        });
+      }
+      const errors = {
+        claim: 'retry claim unavailable',
+        recheck: 'Failed to observe notification delivery',
+        finish: 'retry completion unavailable',
+      };
+      expect(await tick('13:30:01', client)).toEqual({
+        ok: false,
+        error: { code: 'INTERNAL_ERROR', message: errors[operation] },
+      });
+      expect(client.sendOutboundMatrixMessageCalls).toHaveLength(operation === 'finish' ? 2 : 1);
+    }
+  );
 
   it('watches monitoring once while due schedules and seven-day expiry advance without writes', async () => {
     const repository = createCalendarScheduleRepository();
