@@ -1,6 +1,15 @@
+import { randomUUID } from 'node:crypto';
 import { getErrorMessage, ok, type Result } from '@intexuraos/common-core';
 import { createFirestoreSnapshotCache, getFirestore } from '@intexuraos/infra-firestore';
 import type { CalendarError } from '../../domain/errors.js';
+import {
+  createLookaheadTrigger,
+  digestLookaheadTrigger,
+  INGRESS_RETRY_DELAYS_MS,
+  INGRESS_RETRY_LEASE_MS,
+  INGRESS_RETRY_MIN_SPACING_MS,
+  INGRESS_RETRY_WINDOW_MS,
+} from '../../domain/schedules/lookaheadTrigger.js';
 import {
   calculateNextDailyRunAfterLocalDate,
   getLocalDateInTimeZone,
@@ -13,6 +22,7 @@ import type {
 } from '../../domain/schedules/types.js';
 import type {
   CalendarScheduleRepository,
+  ClaimedIngressRetry,
   ClaimDueSchedulesInput,
   MarkRunFailedInput,
   MarkRunSentInput,
@@ -23,6 +33,36 @@ const RUNS_COLLECTION = 'calendar_schedule_runs';
 type FirestoreTransaction = Parameters<
   Parameters<ReturnType<typeof getFirestore>['runTransaction']>[0]
 >[0];
+
+interface IngressRetryState {
+  attempt: number;
+  claimedAt: string;
+  token: string | null;
+}
+
+interface StoredRun extends CalendarScheduleRun {
+  triggerDigest?: string;
+  ingressRetry?: IngressRetryState;
+}
+
+function nextIngressRetryAttempt(
+  previous: IngressRetryState | undefined,
+  acceptedAt: number,
+  now: number
+): number | undefined {
+  if (previous?.token !== undefined && previous.token !== null) {
+    return now >= Date.parse(previous.claimedAt) + INGRESS_RETRY_LEASE_MS
+      ? previous.attempt
+      : undefined;
+  }
+  const completedAttempts = previous?.attempt ?? 0;
+  const delay = INGRESS_RETRY_DELAYS_MS[completedAttempts];
+  if (delay === undefined) return undefined;
+  if (now < acceptedAt + delay) return undefined;
+  if (previous !== undefined && now < Date.parse(previous.claimedAt) + INGRESS_RETRY_MIN_SPACING_MS)
+    return undefined;
+  return completedAttempts + 1;
+}
 
 function toCalendarError(error: unknown, message: string): CalendarError {
   return {
@@ -116,6 +156,72 @@ export function createCalendarScheduleRepository(): CalendarScheduleRepository {
     rebaseAfterMs: 86400000,
   });
   return {
+    async claimIngressRetry(input): Promise<Result<ClaimedIngressRetry | null, CalendarError>> {
+      try {
+        const db = getFirestore();
+        const runRef = db.collection(RUNS_COLLECTION).doc(input.runId);
+        const scheduleRef = db.collection(SCHEDULES_COLLECTION).doc(input.scheduleId);
+        const token = randomUUID();
+        const claim = await db.runTransaction(async (tx) => {
+          const run = (await tx.get(runRef)).data() as StoredRun | undefined;
+          if (
+            run?.status !== 'sent' ||
+            run.deliveryStatus !== 'pending' ||
+            run.stage !== 'awaiting_ingress' ||
+            run.triggerDigest === undefined ||
+            run.finishedAt === undefined
+          ) return null;
+
+          const now = Date.parse(input.now);
+          const acceptedAt = Date.parse(run.finishedAt);
+          const deadline = acceptedAt + INGRESS_RETRY_WINDOW_MS;
+          if (!(now < deadline)) return null;
+          const attempt = nextIngressRetryAttempt(run.ingressRetry, acceptedAt, now);
+          if (attempt === undefined) return null;
+
+          const scheduleData = (await tx.get(scheduleRef)).data();
+          if (scheduleData?.['status'] !== 'active') return null;
+          const schedule = toSchedule(scheduleRef.id, scheduleData);
+          if (schedule.resumeCutoff !== undefined && run.scheduledFor < schedule.resumeCutoff)
+            return null;
+
+          // A legacy or edited prompt cannot safely reconstruct the original Matrix request.
+          const trigger = createLookaheadTrigger({
+            scheduleId: schedule.id,
+            userId: schedule.userId,
+            localDate: run.localDate,
+            scheduledFor: run.scheduledFor,
+            payload: schedule.payload,
+          });
+          if (digestLookaheadTrigger(trigger) !== run.triggerDigest) return null;
+
+          tx.update(runRef, { ingressRetry: { attempt, claimedAt: input.now, token } });
+          return {
+            attempt,
+            token,
+            expiresAt: new Date(Math.min(deadline, now + INGRESS_RETRY_LEASE_MS)).toISOString(),
+            trigger,
+          };
+        });
+        return ok(claim);
+      } catch (error) {
+        return { ok: false, error: toCalendarError(error, 'Failed to claim calendar ingress retry') };
+      }
+    },
+    async finishIngressRetry(input): Promise<Result<void, CalendarError>> {
+      try {
+        const db = getFirestore();
+        const runRef = db.collection(RUNS_COLLECTION).doc(input.runId);
+        await db.runTransaction(async (tx) => {
+          const run = (await tx.get(runRef)).data() as StoredRun | undefined;
+          if (run?.ingressRetry?.token !== input.token) return;
+          tx.update(runRef, { ingressRetry: { ...run.ingressRetry, token: null } });
+        });
+        return ok(undefined);
+      } catch (error) {
+        return { ok: false, error: toCalendarError(error, 'Failed to finish calendar ingress retry') };
+      }
+    },
     async listPendingRuns(
       now
     ): ReturnType<NonNullable<CalendarScheduleRepository['listPendingRuns']>> {
@@ -155,11 +261,15 @@ export function createCalendarScheduleRepository(): CalendarScheduleRepository {
         const runRef = db.collection(RUNS_COLLECTION).doc(input.run.id);
         const scheduleRef = db.collection(SCHEDULES_COLLECTION).doc(input.run.scheduleId);
         await db.runTransaction(async (tx) => {
-          const run = await tx.get(runRef);
+          const run = (await tx.get(runRef)).data() as StoredRun | undefined;
           const schedule = await tx.get(scheduleRef);
-          if (!run.exists || run.data()?.['deliveryStatus'] === 'delivered') return;
-          const updated = {
-            ...input.run,
+          if (run === undefined || run.deliveryStatus === 'delivered') return;
+          if (
+            input.stage === 'awaiting_ingress' &&
+            run.stage !== undefined &&
+            run.stage !== 'awaiting_ingress'
+          ) return;
+          const changes = {
             deliveryStatus: input.status,
             stage: input.stage ?? input.status,
             ...(input.status === 'delivered'
@@ -168,12 +278,11 @@ export function createCalendarScheduleRepository(): CalendarScheduleRepository {
                 ? { error: input.failureCode ?? 'FINAL_RESPONSE_FAILED' }
                 : {}),
           };
-          tx.set(runRef, updated, { merge: true });
-          if (
-            schedule.exists &&
-            (schedule.data()?.['latestRun'] as CalendarScheduleRun | undefined)?.id === input.run.id
-          )
-            tx.update(scheduleRef, { latestRun: updated, updatedAt: input.at });
+          tx.update(runRef, changes);
+          const latestRun = schedule.data()?.['latestRun'] as CalendarScheduleRun | undefined;
+          if (latestRun?.id === input.run.id) {
+            tx.update(scheduleRef, { latestRun: { ...latestRun, ...changes }, updatedAt: input.at });
+          }
         });
         return ok(undefined);
       } catch (error) {
@@ -440,7 +549,9 @@ export function createCalendarScheduleRepository(): CalendarScheduleRepository {
         const db = getFirestore();
         const runRef = db.collection(RUNS_COLLECTION).doc(`${input.scheduleId}_${input.localDate}`);
         const scheduleRef = db.collection(SCHEDULES_COLLECTION).doc(input.scheduleId);
-        await db.runTransaction((transaction: FirestoreTransaction): Promise<void> => {
+        await db.runTransaction(async (transaction) => {
+          const existingRun = await transaction.get(runRef);
+          if (existingRun.data()?.['status'] === 'sent') return;
           transaction.set(
             runRef,
             {
@@ -449,6 +560,7 @@ export function createCalendarScheduleRepository(): CalendarScheduleRepository {
               stage: 'awaiting_ingress',
               finishedAt: input.finishedAt,
               matrixEventId: input.matrixEventId,
+              ...(input.triggerDigest === undefined ? {} : { triggerDigest: input.triggerDigest }),
               localDate: input.localDate,
               scheduledFor: input.scheduledFor,
               startedAt: input.startedAt,
@@ -480,7 +592,6 @@ export function createCalendarScheduleRepository(): CalendarScheduleRepository {
             lease: null,
             retryRun: null,
           });
-          return Promise.resolve();
         });
         return ok(undefined);
       } catch (error) {

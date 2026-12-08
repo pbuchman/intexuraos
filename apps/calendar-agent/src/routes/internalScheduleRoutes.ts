@@ -47,6 +47,7 @@ export const internalScheduleRoutes: FastifyPluginCallback = (fastify, _opts, do
             scheduleRepository: services.calendarScheduleRepository,
             whatsAppScheduleClient: services.whatsAppScheduleClient,
             logger: request.log,
+            now: () => new Date().toISOString(),
           }
         );
         if (token !== undefined)
