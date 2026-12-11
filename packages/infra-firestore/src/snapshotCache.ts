@@ -110,6 +110,7 @@ export function createFirestoreSnapshotCache<T>(options: {
   let transportCurrent = false;
   let transportReady = false;
   let lastFrameAt = 0;
+  const isFrameStale = (now = Date.now()): boolean => now - lastFrameAt >= 120000;
   let transportObserver: WatchTransportObserver | undefined;
   let unsubscribe: (() => void) | undefined;
   let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -181,7 +182,11 @@ export function createFirestoreSnapshotCache<T>(options: {
         },
         frame: (input): void => {
           if (current !== generation || closed) return;
-          lastFrameAt = Date.now();
+          const now = Date.now();
+          // A late document frame revives transport activity, not the snapshot.
+          // Keep the cache unavailable until the SDK's catch-up barrier.
+          if (isFrameStale(now)) transportReady = false;
+          lastFrameAt = now;
           increment('listenResponseBytes', responseEncoder.encode(input).finish().length);
           const frame = input as {
             filter?: unknown;
@@ -292,11 +297,7 @@ export function createFirestoreSnapshotCache<T>(options: {
       observedWallTime = Date.now();
       if (!started) start();
       if (failure !== undefined) throw failure;
-      if (
-        nativeTransport &&
-        value !== undefined &&
-        (!transportReady || Date.now() - lastFrameAt >= 120000)
-      )
+      if (nativeTransport && value !== undefined && (!transportReady || isFrameStale()))
         throw new Error('Firestore monitoring watch is not synchronized');
       if (value !== undefined) return value;
       return await new Promise((resolve, rejectWaiter) => {
@@ -314,12 +315,8 @@ export function createFirestoreSnapshotCache<T>(options: {
     diagnostics: () => ({ ...diagnostics }),
     state: () => ({
       active: started && !closed && failure === undefined,
-      ready:
-        value !== undefined &&
-        (!nativeTransport || (transportReady && Date.now() - lastFrameAt < 120000)),
-      error:
-        failure !== undefined ||
-        (nativeTransport && (!transportReady || Date.now() - lastFrameAt >= 120000)),
+      ready: value !== undefined && (!nativeTransport || (transportReady && !isFrameStale())),
+      error: failure !== undefined || (nativeTransport && (!transportReady || isFrameStale())),
     }),
   };
   caches.add(cache);
