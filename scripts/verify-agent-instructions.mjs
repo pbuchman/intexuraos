@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 
-const CLAUDE_POINTER = '# CLAUDE.md\n\nRead and follow `../AGENTS.md`.\n';
+const CLAUDE_POINTER = '# CLAUDE.md\n\n@../AGENTS.md\n';
 const MAX_AGENTS_BYTES = 4096;
 
 export function validateAgentInstructions(repoRoot) {
