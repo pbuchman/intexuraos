@@ -25,3 +25,6 @@
 - Read the nearest `README.md`, package manifest, tests, and implementation before changing a subsystem.
 - Follow task-specific skills when their trigger matches; skills add workflow detail but do not override this file.
 - When rules and executable behavior disagree, verify the behavior and update the stale rule in the same change.
+
+Codex: On the first request of a new chat, use `set_thread_title` to set a concise Polish title.
+Format: `[IntexuraOS] Kontekst • Temat` (max 65 characters). Preserve manually assigned titles.
