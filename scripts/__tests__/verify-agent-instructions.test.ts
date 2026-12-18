@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { validateAgentInstructions } from '../verify-agent-instructions.mjs'; // @allow-missing-js -- .mjs import
 
-const CLAUDE_POINTER = '# CLAUDE.md\n\nRead and follow `../AGENTS.md`.\n';
+const CLAUDE_POINTER = '# CLAUDE.md\n\n@../AGENTS.md\n';
 
 describe('agent instruction contract', () => {
   let fixtureRoot: string;
@@ -24,10 +24,21 @@ describe('agent instruction contract', () => {
     expect(validateAgentInstructions(fixtureRoot)).toEqual([]);
   });
 
+  it('rejects a prose reminder without an import', () => {
+    writeFileSync(
+      join(fixtureRoot, '.claude/CLAUDE.md'),
+      '# CLAUDE.md\n\nRead and follow `../AGENTS.md`.\n'
+    );
+
+    expect(validateAgentInstructions(fixtureRoot)).toContain(
+      '.claude/CLAUDE.md must be the exact compatibility pointer'
+    );
+  });
+
   it('rejects duplicated rules in CLAUDE.md', () => {
     writeFileSync(
       join(fixtureRoot, '.claude/CLAUDE.md'),
-      '# CLAUDE.md\n\nRead and follow `../AGENTS.md`.\n\nRun extra checks.\n'
+      '# CLAUDE.md\n\n@../AGENTS.md\n\nRun extra checks.\n'
     );
 
     expect(validateAgentInstructions(fixtureRoot)).toContain(

@@ -85,7 +85,15 @@ async function authenticateWebhook(
       return { outcome: 'error', message: 'Failed to lookup issue' };
     }
     if (issueResult.value === null || issueResult.value.teamId === '') {
-      logger.warn({ issueId: data.issueId }, 'Cannot authenticate Linear webhook without a configured issue team');
+      logger.warn({
+        issueId: data.issueId,
+        _skipSentry: issueResult.value === null,
+        _sentryTags: {
+          'linear.operation': 'authenticate_comment',
+          'linear.issue_lookup': issueResult.value === null ? 'not_found' : 'empty_team_id',
+          'http.status_code': '401',
+        },
+      }, 'Cannot authenticate Linear webhook without a configured issue team');
       return { outcome: 'unauthorized', message: 'Invalid webhook signature' };
     }
     authentication = {

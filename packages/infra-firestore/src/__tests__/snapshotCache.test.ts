@@ -321,16 +321,36 @@ describe('Firestore monitoring snapshots', () => {
     expect(await cache.read()).toEqual(['first']);
     expect(cache.diagnostics().listenResponseBytes).toBeGreaterThan(bytesBeforeKeepalive);
     expect(cache.diagnostics().documentReads).toBe(1);
+    // Without an intervening SDK end/error, a late update still must not
+    // restore access to the snapshot from before the stall.
+    vi.setSystemTime(Date.now() + 120000);
+    await expect(cache.read()).rejects.toThrow('not synchronized');
+    stream.emit('data', {
+      documentChange: {
+        targetIds: [1],
+        document: {
+          name: 'projects/monitoring-test/databases/(default)/documents/items/late',
+          fields: {},
+          createTime: { seconds: 4 },
+          updateTime: { seconds: 4 },
+        },
+      },
+    });
+    await expect(cache.read()).rejects.toThrow('not synchronized');
+    stream.emit('data', {
+      targetChange: { targetChangeType: 'NO_CHANGE', readTime: { seconds: 4 } },
+    });
+    expect(await cache.read()).toEqual(['first', 'late']);
     stream.emit('data', { targetChange: { targetChangeType: 'RESET' } });
     await expect(cache.read()).rejects.toThrow('not synchronized');
     stream.emit('data', { targetChange: { targetChangeType: 'CURRENT' } });
     await expect(cache.read()).rejects.toThrow('not synchronized');
     stream.emit('data', {
-      targetChange: { targetChangeType: 'NO_CHANGE', targetIds: [1], readTime: { seconds: 3 } },
+      targetChange: { targetChangeType: 'NO_CHANGE', targetIds: [1], readTime: { seconds: 5 } },
     });
     await expect(cache.read()).rejects.toThrow('not synchronized');
     stream.emit('data', {
-      targetChange: { targetChangeType: 'NO_CHANGE', readTime: { seconds: 3 } },
+      targetChange: { targetChangeType: 'NO_CHANGE', readTime: { seconds: 5 } },
     });
     expect(await cache.read()).toEqual([]);
     stream.emit('error', Object.assign(new Error('offline'), { code: 14 }));
@@ -347,7 +367,7 @@ describe('Firestore monitoring snapshots', () => {
     resumed.emit('data', { targetChange: { targetChangeType: 'CURRENT' } });
     await expect(cache.read()).rejects.toThrow('not synchronized');
     resumed.emit('data', {
-      targetChange: { targetChangeType: 'NO_CHANGE', readTime: { seconds: 4 } },
+      targetChange: { targetChangeType: 'NO_CHANGE', readTime: { seconds: 6 } },
     });
     expect(await cache.read()).toEqual([]);
     expect(cache.diagnostics().queryStarts).toBe(1);
