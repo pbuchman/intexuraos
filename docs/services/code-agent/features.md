@@ -74,15 +74,15 @@ The reconciliation runs as a separate Cloud Scheduler job, decoupled from the we
 
 ### Design First, Then Build - With Explicit Mode Selection
 
-Every task moves through two distinct phases. In the first, the agent interprets your request, creates a Linear issue, and produces a design - which files it will change, what approach it will take, and how it plans to verify the result. Then it stops. No code is written. You review the design on your own schedule: over coffee, on the train, between meetings. If the approach looks right, you approve it. If not, you redirect. Only after your explicit approval does the second phase begin - writing code, running tests, and opening a pull request.
+Plan-first tasks move through two distinct phases. In the first, the agent interprets your request, creates a Linear issue, and produces a design - which files it will change, what approach it will take, and how it plans to verify the result. Then it stops before implementation. The planning stage can produce an evidence PR. You review the design on your own schedule: over coffee, on the train, between meetings. If the approach looks right, you approve it. If not, you redirect. Only after your explicit approval does the second phase begin - writing code, running tests, and opening a pull request.
 
-You can now explicitly choose between planning and execution mode when submitting a task via the `taskMode` parameter. If you already have a plan and want to skip the design phase, set `taskMode: 'execution'` to go straight to implementation. If you want the design-first workflow, set `taskMode: 'planning'`. Omitting the parameter uses the default behavior.
+You can now explicitly choose between planning and execution mode when submitting a task via the `taskMode` parameter. If you already have a plan and want to skip the design phase, set `taskMode: 'execution'` to go straight to implementation. If you want the design-first workflow, set `taskMode: 'planning'`. If you omit it on direct submission, a linked issue with the `code-task` label selects execution. Other direct submissions default to planning.
 
 Execution tasks can also be scheduled for a future dispatch time. Scheduled tasks enter the queue immediately, but the queue drainer skips them until their `notBeforeAt` time. The queue TTL starts from the later of `queuedAt` and `notBeforeAt`, so scheduled wait time does not expire the task before it becomes eligible.
 
 This checkpoint exists because the most expensive mistake an AI coding tool can make is building the wrong thing quickly. A two-minute design review costs nothing. A pull request built on a misunderstanding costs an hour of review and a round trip back to square one.
 
-The design phase also creates a paper trail. Every task has a Linear issue, a plan, and an approval record before any code exists. When you look back weeks later, you know exactly what was requested, what was proposed, and what was built - not just a diff with no context.
+The design phase also creates a paper trail. On this path, the Linear issue and planning outcome are available to review before implementation. When you look back weeks later, you know exactly what was requested, what was proposed, and what was built - not just a diff with no context.
 
 **Example:** You ask the agent to add date filtering to the activity dashboard. The design comes back proposing to filter the data after loading everything into the browser. You know the dataset will grow to millions of rows, so you reply: "Filter in the database query instead - do not load everything first." The agent revises its plan. When the execution phase runs, it builds the right solution on the first attempt.
 
@@ -102,23 +102,19 @@ Tasks whose pull requests have been merged are archived automatically after seve
 
 **Example:** You merged three PRs last week. Without lifting a finger, the tasks that produced those PRs are now archived and out of your active view. Your task dashboard shows only the work that still needs attention.
 
-### Independent Verification - Two AIs, Two Providers
+### Completion Contracts and Optional Transcript Audit
 
-The agent does not grade its own homework. Claude writes the code inside an isolated container on your machine. When the task finishes, a separate Gemini-backed evaluation path can independently verify the result. The evaluator extracts structured data from the agent's execution evidence and performs semantic validation to confirm that the task was actually completed, not just attempted.
+A deterministic verifier parses the worker's final report and checks the contract for the task type. Missing required evidence can trigger a retry or a reported failure. Review the PR diff and GitHub checks to evaluate the change.
 
-This matters because a single model can convince itself that broken code works. When one AI writes and a different AI from a different provider verifies, the failure modes do not overlap. A hallucination that fools Claude is unlikely to also fool Gemini examining the raw evidence from a completely different angle.
-
-The verification is not a rubber stamp. Gemini reads the test output, checks whether the PR was opened, and evaluates whether the agent's work matches what you originally asked for. If the evidence does not support completion, the task is marked accordingly - you see the real status, not an optimistic one.
-
-**Example:** The agent finishes a task and reports success. Gemini reads the execution log, finds that two of six tests failed during the final run, and flags the task as incomplete. You see this on the dashboard immediately instead of discovering broken tests after merging the PR.
+If configured and eligible, a separate OpenRouter-backed compliance audit can assess claims against the transcript after an execution task has been finalized. Model routing is configurable. The audit supplements human review. See the [completion policy](../orchestrator/completion-tiers.md) for when the audit is skipped.
 
 ### Your Infrastructure, Your Code - With Inherited LLM Settings
 
-Every line of code the agent writes is produced inside an isolated environment running on a machine you configure and control - a desktop in your office, a cloud server in your own account, any Unix machine with an internet connection. Your source code never leaves your network. The agent connects to your worker through your own infrastructure, using your own AI subscription for the compute. You own the machine, you own the code, you own the bill.
+Coding tools run in an isolated workspace on a worker you configure. Model providers may receive code context, and compliance review may send transcript context. See the [worker data boundary](../orchestrator/features.md#run-coding-tools-on-your-infrastructure).
 
 You name your workers, order them by priority, and the system handles the rest. If the primary worker is occupied, the agent routes to the next available one. Health checks confirm each worker is reachable before dispatching, so you know immediately if something is misconfigured. If all workers are busy, tasks enter a queue and dispatch automatically when capacity opens. Worker credentials - the keys that connect the agent to your machines - are encrypted with AES-256-GCM at rest and masked in every API response.
 
-Multiple worker types are available across several AI providers - including Claude, MiniMax, MiMo Pro 2.5, GLM, Qwen, Kimi, Codex, and OpenRouter-backed options - so you pick the model that fits the task, or let the agent choose automatically. Different agent types (planning, execution, review, remediation) can be tuned to use different worker types independently. The GitHub Agent uses OpenRouter Gemini 3.6 Flash for tool-calling triage, trying the user's OpenRouter key first and falling back to the platform key when needed.
+Available worker routes include Claude and Codex subscription presets and an OpenRouter provider-key option. The [orchestrator worker types](../../../workers/orchestrator/src/services/isolation/types.ts) are the current source of truth. Different agent types can be configured independently.
 
 When a task needs more time than the default worker budget, the submission can include `timeoutHours` from 1 to 12. Code Agent stores the override on the task and forwards it to the orchestrator, which applies it to that task's warning and hard-kill timers. If the field is omitted, the orchestrator uses its default timeout.
 
@@ -213,7 +209,7 @@ Connect a worker machine, link your Linear and GitHub accounts through the dashb
 - **Scheduled dispatch and custom timeouts** - Execution tasks can wait until a future dispatch time and can carry a per-task timeout override
 - **Independent verification boundary** - Claude or Codex writes the code, deterministic completion contracts validate the final result, and compliance review can audit execution transcripts independently
 - **Task brief to pull request** - Submit a concise bug or feature request, and the system classifies, designs, codes, tests, and opens a pull request without you touching a local editor
-- **Your machines, your code, your LLM settings** - Source code stays on infrastructure you own, using your own AI subscriptions and model preferences, with credentials encrypted at rest
+- **Your workers, your LLM settings** - Run coding tools on your own workers and choose model routing; assess remote data handling separately
 - **Issue-grouped task dashboard with important flags** - Tasks grouped by Linear issue with aggregated status, pipeline progress, batch operations, and priority marking
 - **Auto-archive keeps the dashboard clean** - Merged tasks are archived automatically after seven days, and stale groups are cleaned up hourly
 - **PR comments become tasks** - Review feedback on a pull request automatically creates or resumes a task with full context, keeping the loop inside GitHub
@@ -236,4 +232,4 @@ Connect a worker machine, link your Linear and GitHub accounts through the dashb
 - **Merge queue watches the `main` branch with a blocked flag** - The `main` branch appears in the branch list for visibility but cannot be used as a merge queue base branch
 - **Execution memory is in alpha** - The memory graph is focused on data collection and RAG pipeline tuning; memory retrieval quality is being actively adjusted
 
-_Part of [IntexuraOS](../overview.md) - describe what you want, come back to a pull request._
+_Part of [IntexuraOS](../../overview.md) - describe what you want, come back to a pull request._

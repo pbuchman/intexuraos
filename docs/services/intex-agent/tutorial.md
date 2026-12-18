@@ -28,7 +28,7 @@ Use a message like:
 Create a code task to fix the login redirect on Safari
 ```
 
-The created task defaults to planning mode so the design can be reviewed before implementation.
+Confirm the proposed action in WhatsApp to create the task. The normal plan-first path produces a design to review before you start implementation from the dashboard. See the [Code Agent tutorial](../code-agent/tutorial.md) for planning and execution modes.
 
 ## Save A Bookmark
 
