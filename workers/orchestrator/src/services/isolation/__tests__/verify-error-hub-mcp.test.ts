@@ -12,7 +12,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -216,6 +216,11 @@ describe('buildDockerArguments', () => {
       expect(config).toThrow(/credential/);
       writeFileSync(probeHeader, 'Authorization: Bearer ' + probe + '\n', { mode: 0o600 });
       const args = buildDockerArguments(config(), 'disposable');
+      const { uid, gid } = userInfo();
+      expect(args[args.indexOf('--user') + 1]).toBe(`${String(uid)}:${String(gid)}`);
+      const owner = `uid=${String(uid)},gid=${String(gid)}`;
+      expect(args).toContain(`/home/claude:size=64m,mode=1777,${owner}`);
+      expect(args).toContain(`/repo:size=16m,mode=0755,${owner}`);
       expect(args).toContain(
         `type=bind,src=${tokenFile},dst=/run/credentials/worker-mcp.token,readonly`
       );

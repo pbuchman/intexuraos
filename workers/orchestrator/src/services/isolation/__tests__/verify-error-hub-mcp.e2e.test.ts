@@ -9,7 +9,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -56,6 +56,9 @@ describe.skipIf(!prerequisitesAvailable)('Error Hub MCP worker image verificatio
     directory = realpathSync(mkdtempSync(join(tmpdir(), 'error-hub-mcp-e2e-')));
     const tlsDirectory = join(directory, 'tls');
     const trustDirectory = join(directory, 'trust');
+    // The fixture and authenticated verifier must both run as the owner of the
+    // private bind mounts. With all capabilities dropped UID 0 cannot bypass mode 0700.
+    const { uid, gid } = userInfo();
     mkdirSync(tlsDirectory, { mode: 0o700 });
     writeFileSync(
       join(tlsDirectory, 'worker-mcp.token'),
@@ -92,9 +95,7 @@ describe.skipIf(!prerequisitesAvailable)('Error Hub MCP worker image verificatio
       ],
       { stdio: 'ignore' }
     );
-    // Rootless/user-namespaced Docker cannot read OpenSSL's default 0600 host file
-    // through a bind mount. This key is short-lived and only secures the local test fixture.
-    chmodSync(keyPath, 0o644);
+    chmodSync(keyPath, 0o600);
     const baseImageId = execFileSync(
       'docker',
       ['image', 'inspect', '--format', '{{.Id}}', workerImage ?? ''],
@@ -107,7 +108,7 @@ describe.skipIf(!prerequisitesAvailable)('Error Hub MCP worker image verificatio
       join(trustDirectory, 'Dockerfile'),
       `FROM ${baseImageTag}
 USER root
-COPY ca.pem /etc/ssl/certs/error-hub-mcp-e2e-ca.pem
+COPY --chmod=644 ca.pem /etc/ssl/certs/error-hub-mcp-e2e-ca.pem
 ENV NODE_EXTRA_CA_CERTS=/etc/ssl/certs/error-hub-mcp-e2e-ca.pem
 USER claude
 `,
@@ -153,9 +154,9 @@ USER claude
         '--security-opt',
         'no-new-privileges:true',
         '--user',
-        '0:0',
+        `${String(uid)}:${String(gid)}`,
         '--tmpfs',
-        '/tmp:size=16m,mode=1777',
+        `/tmp:size=16m,mode=0700,uid=${String(uid)},gid=${String(gid)}`,
         '--mount',
         `type=bind,src=${fixtureSource},dst=/fixture/server.mjs,readonly`,
         '--mount',
@@ -314,7 +315,8 @@ USER claude
         encoding: 'utf8',
       })
     ) as unknown;
-    expect(peerEvidence).toMatchObject({ family: 'IPv6' });
+    const { uid, gid } = userInfo();
+    expect(peerEvidence).toMatchObject({ family: 'IPv6', uid, gid });
     expect(peerEvidence).toHaveProperty('address', expect.stringMatching(/^fd00:172:28:/u));
   }, 120_000);
 });

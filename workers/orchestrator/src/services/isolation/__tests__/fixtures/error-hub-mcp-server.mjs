@@ -85,6 +85,8 @@ const server = createServer(
       JSON.stringify({
         address: request.socket.remoteAddress,
         family: request.socket.remoteFamily,
+        uid: process.getuid(),
+        gid: process.getgid(),
       })
     );
     if (request.method === 'GET' && request.url === '/health') {
