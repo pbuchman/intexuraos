@@ -181,6 +181,7 @@ tags only; see [the identity decision](../../docs/operations/orchestrator-identi
 | `INTEXURAOS_WORKER_CAPACITY`                | `3`                                                      | Max concurrent tasks                                                                        |
 | `INTEXURAOS_CODE_WORKER_IMAGE`              | `.../code-worker:latest`                                 | Worker image reference (tag or digest)                                                      |
 | `INTEXURAOS_ERROR_HUB_CONNECT_ADDRESS`      | Unset outside the Home Dev renderer                      | Map only the Error Hub DNS hostname to the Home Dev IPv6 bridge gateway `fd00:172:28::1`    |
+| `INTEXURAOS_ERROR_HUB_TOKEN_FILE`           | Unset for legacy listeners                               | Protected raw worker token file for authenticated SentryBox                                 |
 | `INTEXURAOS_ORCHESTRATOR_VALIDATION_MODELS` | `or:google/gemma-4-31b-it,or:deepseek/deepseek-v4-flash` | Comma-separated OpenRouter model list for completion verification and compliance validation |
 | `INTEXURAOS_PRESERVE_WORKER_CONTAINERS`     | `1`                                                      | Keep worker containers after task completion for debugging                                  |
 | `INTEXURAOS_GIT_USER_NAME`                  | Host `git config user.name`                              | Git author name for worker commits                                                          |
@@ -197,6 +198,10 @@ The Home Dev renderer supplies `fd00:172:28::1` for
 receive a hosts-file entry for the Error Hub DNS hostname. Workers keep
 `ERROR_HUB_HOST` and its HTTPS port for TLS server name and certificate
 verification. Generic installations use ordinary DNS when the setting is absent.
+
+The authenticated listener requires a worker token and a separate verifier-only
+readiness header. Only Sentry tasks with the configured HTTPS origin get a
+read-only token mount. See [worker credential setup](../../docs/setup/11-claude-code-mcp-setup.md#worker-credentials).
 
 At startup, the orchestrator atomically writes
 `~/.code-orchestrator/error-hub-probe-runtime.json` with mode `0600`. It

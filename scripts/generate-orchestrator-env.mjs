@@ -8,6 +8,7 @@ import {
   HOME_DEV_ERROR_HUB_CONNECT_ADDRESS,
   validateErrorHubConnectAddress,
   validateErrorHubHost,
+  validateErrorHubCredentialFile,
 } from '../workers/orchestrator/shared/error-hub-routing.mjs';
 
 export const ORCHESTRATOR_ENV_ALLOWLIST = [
@@ -20,6 +21,7 @@ export const ORCHESTRATOR_ENV_ALLOWLIST = [
   'INTEXURAOS_ENVIRONMENT',
   'INTEXURAOS_ERROR_HUB_CONNECT_ADDRESS',
   'INTEXURAOS_ERROR_HUB_HOST',
+  'INTEXURAOS_ERROR_HUB_TOKEN_FILE',
   'INTEXURAOS_GITHUB_APP_ID',
   'INTEXURAOS_GITHUB_APP_PRIVATE_KEY_PATH',
   'INTEXURAOS_GITHUB_INSTALLATION_ID',
@@ -144,6 +146,9 @@ function readAllowedEnvironment(source, userHome) {
     fail(`Missing required orchestrator environment variables: ${missing.join(', ')}`);
   }
   validateErrorHubHost(result.INTEXURAOS_ERROR_HUB_HOST);
+  if (source.INTEXURAOS_ERROR_HUB_TOKEN_FILE !== undefined) {
+    validateErrorHubCredentialFile(source.INTEXURAOS_ERROR_HUB_TOKEN_FILE);
+  }
   return result;
 }
 

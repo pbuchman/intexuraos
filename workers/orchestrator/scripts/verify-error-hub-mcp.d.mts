@@ -2,6 +2,7 @@ interface ErrorHubMcpRoute {
   readonly host: string;
   readonly image: string;
   readonly connectAddress?: string;
+  readonly credentials?: { readonly tokenFile: string; readonly probeHeader: string };
 }
 
 export type ErrorHubMcpVerificationConfig = ErrorHubMcpRoute &

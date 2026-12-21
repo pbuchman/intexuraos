@@ -284,6 +284,7 @@ export async function buildOrchestratorServices(inputs: WiringInputs): Promise<W
       gcpSaKeyPath: env.gcpSaKeyPath,
       keepContainersAlive: env.keepContainersAlive,
       imageName: env.workerImage,
+      ...(env.errorHubTokenFile !== undefined && { errorHubTokenFile: env.errorHubTokenFile }),
       ...(env.errorHubConnectAddress !== undefined && {
         errorHubConnectAddress: env.errorHubConnectAddress,
       }),

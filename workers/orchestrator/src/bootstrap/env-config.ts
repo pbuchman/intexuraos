@@ -11,6 +11,7 @@ import { IntexuraOSError } from '@intexuraos/common-core';
 import {
   validateErrorHubConnectAddress,
   validateErrorHubHost,
+  validateErrorHubCredentialFile,
 } from '../../shared/error-hub-routing.mjs';
 import {
   DEFAULT_CAPACITY,
@@ -56,6 +57,7 @@ export interface BootstrapEnvConfig {
   linearApiKey: string;
   errorHubHost: string;
   errorHubConnectAddress?: string;
+  errorHubTokenFile?: string;
   openRouterApiKey: string;
   gitUserNameOverride?: string;
   gitUserEmailOverride?: string;
@@ -122,15 +124,19 @@ function readOptionalString(env: EnvReader, name: string): string | undefined {
 
 function readErrorHubRouting(
   env: EnvReader
-): Pick<BootstrapEnvConfig, 'errorHubHost' | 'errorHubConnectAddress'> {
+): Pick<BootstrapEnvConfig, 'errorHubHost' | 'errorHubConnectAddress' | 'errorHubTokenFile'> {
   const errorHubHost = getRequiredEnv('INTEXURAOS_ERROR_HUB_HOST', env);
   try {
     validateErrorHubHost(errorHubHost);
     const errorHubConnectAddress = validateErrorHubConnectAddress(
       env['INTEXURAOS_ERROR_HUB_CONNECT_ADDRESS']
     );
+    const tokenFile = env['INTEXURAOS_ERROR_HUB_TOKEN_FILE'];
     return {
       errorHubHost,
+      ...(tokenFile !== undefined && {
+        errorHubTokenFile: validateErrorHubCredentialFile(tokenFile),
+      }),
       ...(errorHubConnectAddress !== undefined && { errorHubConnectAddress }),
     };
   } catch (error) {

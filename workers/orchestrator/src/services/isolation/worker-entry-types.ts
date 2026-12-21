@@ -31,6 +31,7 @@ export type LifecycleProviderConfig = Pick<
   DockerProviderConfig,
   | 'imageName'
   | 'errorHubConnectAddress'
+  | 'errorHubTokenFile'
   | 'managedAttemptsMode'
   | 'workerReadyTimeoutMs'
   | 'maxConcurrent'

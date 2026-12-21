@@ -1,3 +1,6 @@
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it, expect } from 'vitest';
 import { IntexuraOSError } from '@intexuraos/common-core';
 import {
@@ -155,6 +158,19 @@ describe('loadEnvConfig', () => {
     expect(config.keepContainersAlive).toBe(false);
     expect(config.workerForensicsMode).toBe(false);
     expect(config.preserveWorkerContainers).toBe(true);
+  });
+
+  it('requires a protected token path when worker authentication is configured', () => {
+    const directory = realpathSync(mkdtempSync(join(tmpdir(), 'worker-credentials-')));
+    const path = join(directory, 'worker.token');
+    try {
+      const env = makeValidEnv({ INTEXURAOS_ERROR_HUB_TOKEN_FILE: path });
+      expect(() => loadEnvConfig(env)).toThrow(/credential/);
+      writeFileSync(path, 'A'.repeat(43) + '\n', { mode: 0o600 });
+      expect(loadEnvConfig(env).errorHubTokenFile).toBe(path);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it('accepts the exact worker bridge relay without changing the Error Hub origin', () => {

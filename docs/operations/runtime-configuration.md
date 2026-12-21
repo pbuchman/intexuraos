@@ -172,6 +172,10 @@ New worker containers map the configured Error Hub DNS hostname to that bridge
 relay. The private HTTPS origin, certificate verification and worker
 `ERROR_HUB_HOST` stay the same. A generic orchestrator with the address unset
 uses regular DNS. The local health check above verifies the orchestrator.
+For authenticated SentryBox, set `INTEXURAOS_ERROR_HUB_TOKEN_FILE` in
+`.envrc.local` to the canonical path of the [worker credential](../setup/11-claude-code-mcp-setup.md#worker-credentials)
+before regenerating the orchestrator environment. The probe header path
+belongs only in the verifier service. Neither file belongs in the DEV/PROD package.
 Use the [worker image verifier](../setup/11-claude-code-mcp-setup.md#verification)
 to exercise the Error Hub route.
 

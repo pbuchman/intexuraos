@@ -1,5 +1,14 @@
-import { execFile, execFileSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import {
+  realpathSync,
+  chmodSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -44,10 +53,20 @@ describe.skipIf(!prerequisitesAvailable)('Error Hub MCP worker image verificatio
 
   beforeAll(async () => {
     assertWorkerNetworkContract();
-    directory = mkdtempSync(join(tmpdir(), 'error-hub-mcp-e2e-'));
+    directory = realpathSync(mkdtempSync(join(tmpdir(), 'error-hub-mcp-e2e-')));
     const tlsDirectory = join(directory, 'tls');
     const trustDirectory = join(directory, 'trust');
-    mkdirSync(tlsDirectory);
+    mkdirSync(tlsDirectory, { mode: 0o700 });
+    writeFileSync(
+      join(tlsDirectory, 'worker-mcp.token'),
+      randomBytes(32).toString('base64url') + '\n',
+      { mode: 0o600 }
+    );
+    writeFileSync(
+      join(tlsDirectory, 'probe-worker.header'),
+      'Authorization: Bearer ' + randomBytes(32).toString('base64url') + '\n',
+      { mode: 0o600 }
+    );
     mkdirSync(trustDirectory);
     const keyPath = join(tlsDirectory, 'key.pem');
     const certificatePath = join(tlsDirectory, 'cert.pem');
@@ -205,16 +224,78 @@ USER claude
     if (directory !== '') rmSync(directory, { recursive: true, force: true });
   });
 
+  const issueUrl = `https://${fixtureHost}:8443/organizations/intexuraos/issues/42/`;
+  function verifierEnvironment(authenticated: boolean): NodeJS.ProcessEnv {
+    return {
+      ...dockerProxyEnvironment,
+      INTEXURAOS_CODE_WORKER_IMAGE: trustedImageId,
+      ...(authenticated && {
+        INTEXURAOS_ERROR_HUB_TOKEN_FILE: join(directory, 'tls', 'worker-mcp.token'),
+        INTEXURAOS_ERROR_HUB_PROBE_HEADER_FILE: join(directory, 'tls', 'probe-worker.header'),
+      }),
+      INTEXURAOS_ERROR_HUB_HOST: `${fixtureHost}:8443`,
+      PATH: `${directory}:${process.env['PATH'] ?? ''}`,
+      HOME: process.env['HOME'],
+      DOCKER_HOST: process.env['DOCKER_HOST'],
+      DOCKER_CONTEXT: process.env['DOCKER_CONTEXT'],
+    };
+  }
+
+  it('refuses to send credentials to a legacy listener while supporting a staged image', async () => {
+    const marker = join(directory, 'tls', 'legacy');
+    writeFileSync(marker, 'legacy');
+    try {
+      const result = spawnSync(process.execPath, [scriptPath, '--transport-only'], {
+        env: verifierEnvironment(true),
+        encoding: 'utf8',
+        timeout: 90_000,
+      });
+      expect(result.status).toBe(1);
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        ok: false,
+        error: 'https_readiness_failed',
+      });
+      const { stdout } = await execFileAsync(process.execPath, [scriptPath, issueUrl, eventId], {
+        env: verifierEnvironment(false),
+        timeout: 90_000,
+      });
+      expect(JSON.parse(stdout)).toMatchObject({ ok: true, businessAccess: true });
+      expect(
+        commandSucceeds('docker', [
+          'exec',
+          fixtureContainer,
+          'test',
+          '!',
+          '-f',
+          '/tmp/unexpected-credential',
+        ])
+      ).toBe(true);
+    } finally {
+      rmSync(marker);
+    }
+  }, 180_000);
+
+  it('reports a vanished issue only after an authenticated compatibility read', () => {
+    const result = spawnSync(
+      process.execPath,
+      [scriptPath, '--probe', issueUrl.replace('/42/', '/43/')],
+      {
+        env: verifierEnvironment(true),
+        encoding: 'utf8',
+        timeout: 90_000,
+      }
+    );
+    expect(result.status).toBe(1);
+    expect(JSON.parse(result.stdout)).toEqual({
+      ok: false,
+      mode: 'probe',
+      error: 'issue_not_found',
+    });
+  }, 120_000);
+
   it('runs Sentry MCP 0.37.0 from the Code Worker image over HTTPS on code-worker-net', async () => {
-    const issueUrl = `https://${fixtureHost}:8443/organizations/intexuraos/issues/42/`;
     const { stdout } = await execFileAsync(process.execPath, [scriptPath, issueUrl, eventId], {
-      env: {
-        ...process.env,
-        ...dockerProxyEnvironment,
-        INTEXURAOS_CODE_WORKER_IMAGE: trustedImageId,
-        INTEXURAOS_ERROR_HUB_HOST: `${fixtureHost}:8443`,
-        PATH: `${directory}:${process.env['PATH'] ?? ''}`,
-      },
+      env: verifierEnvironment(true),
       maxBuffer: 1024 * 1024,
       timeout: 90_000,
     });

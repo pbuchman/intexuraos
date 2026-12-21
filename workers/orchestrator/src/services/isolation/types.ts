@@ -101,6 +101,7 @@ export interface WorkerConfig {
   runtimeOverride?: WorkerRuntime;
   runtimeSessionId?: string;
   secrets: WorkerSecrets;
+  requiresErrorHub?: boolean;
   gcpSaKeyPath: string;
   githubAppKeyPath: string;
   resolvedImage?: string;
