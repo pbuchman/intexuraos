@@ -51,6 +51,34 @@ describe('TaskRunner', () => {
       expect(harness.ctx.lastOutputAt.has('task-1')).toBe(true);
     });
 
+    it.each([
+      ['sentry', 'https://home-dev.example.ts.net:8443', true],
+      ['sentry', 'https://Home-Dev.Example.ts.net:8443', true],
+      ['sentry', 'https://another.example.ts.net:8443', false],
+      ['sentry', 'http://home-dev.example.ts.net:8443', false],
+      ['execution', 'https://home-dev.example.ts.net:8443', false],
+    ] as const)(
+      'limits worker credentials to matching Sentry tasks (%s, %s)',
+      async (agentType, origin, expected) => {
+        const task = makeTask({
+          agentType,
+          sentryIssue: {
+            organizationSlug: 'intexuraos',
+            projectSlug: 'intexuraos-backend',
+            issueId: '42',
+            issueUrl: `${origin}/organizations/intexuraos/issues/42/`,
+            title: 'Controlled fault',
+            action: 'created',
+            receivedAt: '2026-06-28T12:00:00.000Z',
+          },
+        });
+        await runner.startWorkerAttempt(task, { prompt: 'probe', continueSession: false });
+        expect(harness.createWorker).toHaveBeenCalledWith(
+          expect.objectContaining({ requiresErrorHub: expected })
+        );
+      }
+    );
+
     it('stops activity timeout when worker attempt completes', async () => {
       const task = makeTask();
 

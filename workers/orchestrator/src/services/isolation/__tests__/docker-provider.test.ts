@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { Mock } from 'vitest';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { SKIP_SENTRY_KEY } from '@intexuraos/infra-sentry';
 import { DockerProvider, type DockerProviderConfig } from '../docker-provider.js';
@@ -296,6 +298,46 @@ describe('DockerProvider', () => {
       expect(options?.Env).toContain('ERROR_HUB_HOST=home-dev.example.ts.net:8443');
       expect(options?.Env).not.toContainEqual(expect.stringMatching(/CONNECT_ADDRESS/u));
     });
+
+    it.each([true, false])(
+      'mounts only a read-only token when Error Hub is required (%s)',
+      async (requiresErrorHub) => {
+        const directory = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'worker-token-')));
+        const token = join(directory, 'worker.token');
+        fs.writeFileSync(token, 'A'.repeat(43) + '\n', { mode: 0o600 });
+        try {
+          provider = new TestableDockerProvider(
+            { errorHubTokenFile: token },
+            mockLogger,
+            mocks.mockDocker
+          );
+          await provider.createWorker(createTestConfig({ requiresErrorHub }));
+          const options = mocks.mockDocker.createContainer.mock.calls[0]?.[0];
+          if (requiresErrorHub) {
+            expect(options?.HostConfig.Mounts).toEqual([
+              {
+                Type: 'bind',
+                Source: token,
+                Target: '/run/credentials/worker-mcp.token',
+                ReadOnly: true,
+              },
+            ]);
+            expect(options?.Env).toContain(
+              'ERROR_HUB_TOKEN_FILE=/run/credentials/worker-mcp.token'
+            );
+          } else {
+            expect(options?.HostConfig).not.toHaveProperty('Mounts');
+            expect(options?.Env).not.toContainEqual(expect.stringMatching(/ERROR_HUB_TOKEN_FILE/u));
+          }
+          expect(options?.Env).not.toContainEqual(
+            expect.stringMatching(/SENTRY_ACCESS_TOKEN|probe-worker/u)
+          );
+          expect(JSON.stringify(options)).not.toContain('A'.repeat(43));
+        } finally {
+          fs.rmSync(directory, { recursive: true, force: true });
+        }
+      }
+    );
 
     it('fails fast when worker image pull fails', async () => {
       mocks.mockDocker.pull.mockRejectedValueOnce(new Error('registry unavailable'));

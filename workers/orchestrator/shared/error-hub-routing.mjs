@@ -1,3 +1,39 @@
+import { lstatSync, realpathSync } from 'node:fs';
+import { dirname } from 'node:path';
+import process from 'node:process';
+
+export const WORKER_TOKEN_FILE = '/run/credentials/worker-mcp.token';
+export const WORKER_PROBE_FILE = '/run/credentials/probe-worker.header';
+
+// Validate only metadata on the host. The mounted file is opened inside the worker.
+export function validateErrorHubCredentialFile(path, header = false) {
+  try {
+    if (
+      typeof path === 'string' &&
+      /^\/[A-Za-z0-9._/-]+$/u.test(path) &&
+      realpathSync(path) === path
+    ) {
+      const parent = lstatSync(dirname(path));
+      const file = lstatSync(path);
+      const uid = process.getuid();
+      if (
+        parent.isDirectory() &&
+        parent.uid === uid &&
+        (parent.mode & 0o7777) === 0o700 &&
+        file.isFile() &&
+        file.uid === uid &&
+        (file.mode & 0o7777) === 0o600 &&
+        file.nlink === 1 &&
+        file.size === (header ? 66 : 44)
+      )
+        return path;
+    }
+  } catch {
+    // Do not include a path or OS diagnostics in configuration errors.
+  }
+  throw new TypeError('Invalid Error Hub credential file');
+}
+
 export const HOME_DEV_ERROR_HUB_CONNECT_ADDRESS = 'fd00:172:28::1';
 
 const TAILNET_DNS_HOSTNAME_PATTERN =

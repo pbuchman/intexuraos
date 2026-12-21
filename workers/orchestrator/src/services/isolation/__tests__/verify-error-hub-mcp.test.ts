@@ -1,6 +1,18 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { randomBytes } from 'node:crypto';
+import {
+  chmodSync,
+  realpathSync,
+  symlinkSync,
+  linkSync,
+  closeSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -185,6 +197,58 @@ describe('buildDockerArguments', () => {
     expect(args).not.toContain(EVENT_ID);
   });
 
+  it('passes protected paths only, rejects missing, linked and insecure credentials', () => {
+    const directory = realpathSync(mkdtempSync(join(tmpdir(), 'error-hub-auth-')));
+    const tokenFile = join(directory, 'worker-mcp.token');
+    const probeHeader = join(directory, 'probe-worker.header');
+    const env = {
+      ...validEnvironment(),
+      INTEXURAOS_ERROR_HUB_TOKEN_FILE: tokenFile,
+      INTEXURAOS_ERROR_HUB_PROBE_HEADER_FILE: probeHeader,
+    };
+    const config = (): ReturnType<typeof parseVerificationConfiguration> =>
+      parseVerificationConfiguration(['--transport-only'], env);
+    try {
+      expect(config).toThrow(/credential/);
+      const token = randomBytes(32).toString('base64url');
+      const probe = randomBytes(32).toString('base64url');
+      writeFileSync(tokenFile, token + '\n', { mode: 0o600 });
+      expect(config).toThrow(/credential/);
+      writeFileSync(probeHeader, 'Authorization: Bearer ' + probe + '\n', { mode: 0o600 });
+      const args = buildDockerArguments(config(), 'disposable');
+      const { uid, gid } = userInfo();
+      expect(args[args.indexOf('--user') + 1]).toBe(`${String(uid)}:${String(gid)}`);
+      const owner = `uid=${String(uid)},gid=${String(gid)}`;
+      expect(args).toContain(`/home/claude:size=64m,mode=1777,${owner}`);
+      expect(args).toContain(`/repo:size=16m,mode=0755,${owner}`);
+      expect(args).toContain(
+        `type=bind,src=${tokenFile},dst=/run/credentials/worker-mcp.token,readonly`
+      );
+      expect(args).toContain(
+        `type=bind,src=${probeHeader},dst=/run/credentials/probe-worker.header,readonly`
+      );
+      expect(args).toContain('ERROR_HUB_TOKEN_FILE=/run/credentials/worker-mcp.token');
+      expect(args.join(' ').includes(token) || args.join(' ').includes(probe)).toBe(false);
+      for (const rejected of ['', 'relative', tokenFile + ',rw', join(directory, 'symlink')]) {
+        env.INTEXURAOS_ERROR_HUB_TOKEN_FILE = rejected;
+        expect(config).toThrow(/credential/);
+      }
+      symlinkSync(tokenFile, env.INTEXURAOS_ERROR_HUB_TOKEN_FILE);
+      expect(config).toThrow(/credential/);
+      env.INTEXURAOS_ERROR_HUB_TOKEN_FILE = tokenFile;
+      chmodSync(probeHeader, 0o644);
+      expect(config).toThrow(/credential/);
+      chmodSync(probeHeader, 0o600);
+      chmodSync(directory, 0o755);
+      expect(config).toThrow(/credential/);
+      chmodSync(directory, 0o700);
+      linkSync(tokenFile, join(directory, 'duplicate'));
+      expect(config).toThrow(/credential/);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('sets a DNS-only hostname override while leaving the HTTPS origin intact', () => {
     const config = parseVerificationConfiguration(['--transport-only'], {
       ...validEnvironment(),
@@ -202,26 +266,25 @@ describe('buildDockerArguments', () => {
 });
 
 describe('parseErrorHubMcpEntry', () => {
-  const expectedCommand =
-    'exec sentry-mcp --access-token tailnet-only --host "$ERROR_HUB_HOST" --disable-skills=seer';
+  const expectedCommand = 'sentrybox-mcp.mjs';
   const validEntry = {
     name: 'error_hub',
     enabled: true,
     disabled_reason: null,
     transport: {
       type: 'stdio',
-      command: 'sh',
-      args: ['-lc', expectedCommand],
+      command: expectedCommand,
+      args: [],
       env: null,
-      env_vars: ['ERROR_HUB_HOST'],
+      env_vars: ['ERROR_HUB_HOST', 'ERROR_HUB_TOKEN_FILE'],
       cwd: null,
     },
   };
 
   it('accepts only the restored Code Worker error_hub entry', () => {
     expect(parseErrorHubMcpEntry(JSON.stringify(validEntry))).toEqual({
-      args: ['-lc', expectedCommand],
-      command: 'sh',
+      args: [],
+      command: expectedCommand,
     });
   });
 
@@ -260,7 +323,7 @@ describe('parseErrorHubMcpEntry', () => {
         ...validEntry,
         transport: {
           ...validEntry.transport,
-          env_vars: ['ERROR_HUB_HOST', 'SENTRY_AUTH_TOKEN'],
+          env_vars: ['ERROR_HUB_HOST', 'ERROR_HUB_TOKEN_FILE', 'SENTRY_ACCESS_TOKEN'],
         },
       },
     },

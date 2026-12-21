@@ -238,7 +238,7 @@ const expectedConsumers: ExpectedIdentityConsumer[] = [
     usageBindings: [
       {
         usageClass: 'fixed-value-assignment',
-        line: 120,
+        line: 122,
         column: 5,
         nodeKind: 'PropertyAssignment',
         spanSha256: '2ac7296a50a4c4848499894fbcc06b6142a96e14f58a509dbfb79ce070299905',
@@ -333,7 +333,7 @@ const expectedConsumers: ExpectedIdentityConsumer[] = [
     usageBindings: [
       {
         usageClass: 'fixed-value-assignment',
-        line: 121,
+        line: 123,
         column: 5,
         nodeKind: 'PropertyAssignment',
         spanSha256: 'e25764a3b9ad592cec1698313a3c2206d3426d5cfc36ebaf035cbec6b8af06b3',
@@ -1803,7 +1803,7 @@ describe('Home Dev orchestrator production ownership', () => {
         expect.objectContaining({
           envName: 'INTEXURAOS_ENVIRONMENT',
           file: 'scripts/generate-orchestrator-env.mjs',
-          line: 20,
+          line: 21,
           column: 3,
           nodeKind: 'StringLiteral',
           reviewedSha256: fileSha256(generatorPath),

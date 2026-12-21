@@ -88,6 +88,7 @@ export class TaskRunner {
       );
     }
 
+    const secrets = ctx.isolation.getSecrets();
     const workerConfig: WorkerConfig = {
       taskId: task.taskId,
       worktreePath: task.worktreePath,
@@ -125,7 +126,12 @@ export class TaskRunner {
       workerType: task.workerType,
       runtimeOverride: runtimeName,
       ...(task.runtimeSessionId !== undefined && { runtimeSessionId: task.runtimeSessionId }),
-      secrets: ctx.isolation.getSecrets(),
+      secrets,
+      requiresErrorHub:
+        task.agentType === 'sentry' &&
+        task.sentryIssue?.issueUrl
+          .toLowerCase()
+          .startsWith(`https://${secrets.ERROR_HUB_HOST.toLowerCase()}/`) === true,
       gcpSaKeyPath: ctx.isolation.gcpSaKeyPath,
       githubAppKeyPath: ctx.isolation.githubAppKeyPath,
       continueSession: params.continueSession,
