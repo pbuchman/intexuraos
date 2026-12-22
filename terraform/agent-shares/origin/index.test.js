@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createShareHandler, serveShare } from './index.js';
@@ -326,4 +327,53 @@ test('cancels media if decoded bytes exceed the cap even when stored bytes fit',
   assert.equal(response.statusCode, 404);
   assert.equal(response.body, 'Not Found\n');
   assert.equal(cancelled, true);
+});
+
+const jpeg = Buffer.from([255, 216, 255, 217]);
+const preview = `report-1.${createHash('sha256').update(jpeg).digest('hex')}.jpg`;
+function page(fields = {}) {
+  return metadata({ generation: '9', metageneration: '2', metadata: { preview }, ...fields });
+}
+
+test('JPEG preview uses the live HTML binding and checks it after downloading', async () => {
+  const origin = setup([token(), metadata(), page(), new Response(jpeg), page()]);
+  const response = await origin.request('GET', '/' + preview);
+  assert.equal(response.statusCode, 200);
+  assertSafetyHeaders(response);
+  assert.equal(response.headers.get('content-type'), 'image/jpeg');
+  assert.deepEqual(response.body, jpeg);
+  const [, image, document, media, check] = origin.calls;
+  assert.equal(image.url.pathname, `/storage/v1/b/${BUCKET}/o/${preview}`);
+  assert.equal(document.url.pathname, `/storage/v1/b/${BUCKET}/o/report-1.html`);
+  assert.ok(document.url.searchParams.get('fields').split(',').includes('metadata'));
+  assert.equal(media.url.searchParams.get('ifGenerationMatch'), GENERATION);
+  assert.equal(check.url.pathname, document.url.pathname);
+  assert.equal(check.url.searchParams.get('ifGenerationMatch'), '9');
+  assert.equal(check.url.searchParams.get('ifMetagenerationMatch'), '2');
+});
+
+test('JPEG HEAD checks binding without downloading media', async () => {
+  const origin = setup([token(), metadata(), page()]);
+  const response = await origin.request('HEAD', '/' + preview);
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.headers.get('content-type'), 'image/jpeg');
+  assert.equal(response.body, undefined);
+  assert.equal(origin.calls.length, 3);
+});
+
+test('expired, orphaned, replaced and mismatched previews are unavailable', async () => {
+  for (const [responses, status] of [
+    [[metadata({ customTime: '2000-01-01T00:00:00Z' })], 410],
+    [[metadata(), page({ customTime: '2000-01-01T00:00:00Z' })], 410],
+    [[metadata(), new Response(null, { status: 404 })], 404],
+    [[metadata(), metadata()], 404],
+    [[metadata(), page({ metadata: { preview: 'different.jpg' } })], 404],
+    [[metadata(), page(), new Response('wrong digest')], 404],
+    [[metadata(), page(), new Response(jpeg), new Response(null, { status: 412 })], 404],
+  ]) {
+    const origin = setup([token(), ...responses]);
+    const response = await origin.request('GET', '/' + preview);
+    assert.equal(response.statusCode, status);
+    assert.equal(origin.calls.length, responses.length + 1);
+  }
 });

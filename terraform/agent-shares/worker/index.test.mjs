@@ -237,3 +237,27 @@ test('unexpected origin responses and fetch failures return generic no-store 502
   assert.equal(response.body, null);
   assert.equal(fetch.mock.callCount(), invalidResponses.length + 1);
 });
+
+test('only canonical versioned previews are served as JPEG', async (t) => {
+  const path = '/report-1.' + 'a'.repeat(64) + '.jpg';
+  const fetch = t.mock.method(globalThis, 'fetch', async (_url, { method }) =>
+    originResponse(method === 'GET' ? 'jpeg' : null, 'image/jpeg')
+  );
+  for (const method of ['GET', 'HEAD']) {
+    const response = await worker.fetch(new Request(HOST + path, { method }), ENV);
+    assertResponse(response, 200, 'image/jpeg');
+    assert.equal(await response.text(), method === 'GET' ? 'jpeg' : '');
+    assert.equal(fetch.mock.calls.at(-1).arguments[0], ORIGIN + path);
+  }
+  for (const invalid of [
+    '/report-1.jpg',
+    path.replace('.a', '.A'),
+    path.replace('.a', '.'),
+    path.replace('.jpg', '.html'),
+  ]) {
+    assert.equal((await worker.fetch(new Request(HOST + invalid), ENV)).status, 404);
+  }
+  assert.equal(fetch.mock.callCount(), 2);
+  fetch.mock.mockImplementation(async () => originResponse('html'));
+  assert.equal((await worker.fetch(new Request(HOST + path), ENV)).status, 502);
+});
