@@ -1,8 +1,9 @@
 import { functionOrigin } from './origin.mjs';
 
 const PUBLIC_ORIGIN = 'https://share.intexuraos.cloud';
-const SHARE_PATH = /^\/([a-z0-9]+(?:-[a-z0-9]+)*)\.(html|md)$/;
+const SHARE_PATH = /^\/([a-z0-9]+(?:-[a-z0-9]+)*)\.(?:(html|md)|([a-f0-9]{64})\.jpg)$/;
 const MIME_TYPES = {
+  jpg: 'image/jpeg',
   html: 'text/html; charset=utf-8',
   md: 'text/markdown; charset=utf-8',
 };
@@ -86,7 +87,7 @@ export default {
         : errorResponse(method, 410, 'Gone');
     }
 
-    const contentType = MIME_TYPES[match[2]];
+    const contentType = MIME_TYPES[match[2] ?? 'jpg'];
     if (!isValidShare(upstream, contentType)) {
       discard(upstream);
       return errorResponse(method, 502, 'Bad gateway');

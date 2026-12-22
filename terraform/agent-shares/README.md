@@ -40,6 +40,20 @@ and styles inside a CSP sandbox with an opaque origin. Use data URLs for
 embedded images and fonts. Responses set `no-store`, `nosniff`, and
 `no-referrer`.
 
+## Link previews
+
+Upload the JPEG first under the flat key `<slug>.<sha256>.jpg` using the
+lowercase SHA-256 digest of its bytes. Set the HTML object's custom metadata
+field `preview` to that exact key and use the public JPEG URL in `og:image`.
+The image must remain available at least as long as the document. Refresh
+its lifetime if reusing the same image with a later document expiry.
+
+GET and HEAD require both objects to be live and the current HTML to name
+the JPEG. GET also verifies the digest and rechecks the document binding
+after reading the image. Removing, replacing or expiring the document
+prevents retrieval of unreferenced images even before storage cleanup.
+Deploy the origin first, then the Worker, before enabling new publishers.
+
 ## Offline checks
 
 From the repository root, run the origin and Worker synthetic suites with Node

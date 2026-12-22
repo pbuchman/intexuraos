@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto';
 import { STATUS_CODES } from 'node:http';
 
-const SHARE_PATH = /^\/([a-z0-9]+(?:-[a-z0-9]+)*)\.(html|md)$/;
+const SHARE_PATH = /^\/([a-z0-9]+(?:-[a-z0-9]+)*)\.(?:(html|md)|([a-f0-9]{64})\.jpg)$/;
 const MAX_SLUG_LENGTH = 128;
 const MAX_SHARE_BYTES = 16 * 1024 * 1024;
 const UTC_TIME = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z$/;
@@ -87,11 +88,15 @@ export function createShareHandler({
     }
     if (!bucket) return sendError(response, method, 503);
 
-    const [, slug, extension] = match;
-    const contentType =
-      extension === 'html' ? 'text/html; charset=utf-8' : 'text/markdown; charset=utf-8';
+    const [, slug, extension, digest] = match;
+    const contentType = digest
+      ? 'image/jpeg'
+      : extension === 'html'
+        ? 'text/html; charset=utf-8'
+        : 'text/markdown; charset=utf-8';
+    const key = path.slice(1);
     const object = new URL(
-      `https://storage.googleapis.com/storage/v1/b/${encodeURIComponent(bucket)}/o/${slug}.${extension}`
+      `https://storage.googleapis.com/storage/v1/b/${encodeURIComponent(bucket)}/o/${key}`
     );
 
     try {
@@ -114,33 +119,54 @@ export function createShareHandler({
         cache: 'no-store',
         headers: { Authorization: `Bearer ${token.access_token}` },
       };
-      const metadataUrl = new URL(object);
-      metadataUrl.searchParams.set('fields', 'customTime,generation,metageneration,size');
-      const metadataResponse = await fetchUpstream(metadataUrl, storageOptions);
-      if (metadataResponse.status !== 200) {
-        await metadataResponse.body?.cancel();
-        return sendError(response, method, metadataResponse.status === 404 ? 404 : 503);
-      }
+      async function readMetadata(url, includePreview = false) {
+        const metadataUrl = new URL(url);
+        metadataUrl.searchParams.set(
+          'fields',
+          includePreview
+            ? 'customTime,generation,metageneration,size,metadata'
+            : 'customTime,generation,metageneration,size'
+        );
+        const metadataResponse = await fetchUpstream(metadataUrl, storageOptions);
+        if (metadataResponse.status !== 200) {
+          await metadataResponse.body?.cancel();
+          return { error: [404, 412].includes(metadataResponse.status) ? 404 : 503 };
+        }
 
-      const metadata = await metadataResponse.json();
-      const cutoff = Object.hasOwn(metadata, 'customTime')
-        ? getCutoff(metadata.customTime)
-        : Infinity;
-      if (cutoff === undefined) return sendError(response, method, 404);
-      if (now() >= cutoff) return sendError(response, method, 410);
+        const metadata = await metadataResponse.json();
+        const cutoff = Object.hasOwn(metadata, 'customTime')
+          ? getCutoff(metadata.customTime)
+          : Infinity;
+        if (cutoff === undefined) return { error: 404 };
+        if (now() >= cutoff) return { error: 410 };
 
-      const { generation, metageneration, size } = metadata;
-      if (
-        typeof generation !== 'string' ||
-        !GENERATION.test(generation) ||
-        typeof metageneration !== 'string' ||
-        !GENERATION.test(metageneration) ||
-        typeof size !== 'string' ||
-        !BYTE_COUNT.test(size)
-      ) {
-        return sendError(response, method, 503);
+        const { generation, metageneration, size } = metadata;
+        if (
+          typeof generation !== 'string' ||
+          !GENERATION.test(generation) ||
+          typeof metageneration !== 'string' ||
+          !GENERATION.test(metageneration) ||
+          typeof size !== 'string' ||
+          !BYTE_COUNT.test(size)
+        ) {
+          return { error: 503 };
+        }
+        if (Number(size) > MAX_SHARE_BYTES) return { error: 404 };
+
+        return { generation, metageneration, cutoff, preview: metadata.metadata?.preview };
       }
-      if (Number(size) > MAX_SHARE_BYTES) return sendError(response, method, 404);
+      const asset = await readMetadata(object);
+      if (asset.error) return sendError(response, method, asset.error);
+      const { generation, metageneration, cutoff } = asset;
+      const parent = digest ? new URL(`${slug}.html`, object) : null;
+      if (parent) {
+        const document = await readMetadata(parent, true);
+        if (document.error) return sendError(response, method, document.error);
+        if (document.preview !== key) return sendError(response, method, 404);
+        // Reject replacement or metadata edits while fetching the JPEG.
+        parent.searchParams.set('ifGenerationMatch', document.generation);
+        parent.searchParams.set('ifMetagenerationMatch', document.metageneration);
+      }
 
       let body;
       if (method === 'GET') {
@@ -158,6 +184,14 @@ export function createShareHandler({
         if (body === undefined) return sendError(response, method, 404);
       }
 
+      if (parent && body) {
+        if (createHash('sha256').update(body).digest('hex') !== digest) {
+          return sendError(response, method, 404);
+        }
+        const current = await readMetadata(parent, true);
+        if (current.error) return sendError(response, method, current.error);
+        if (current.preview !== key) return sendError(response, method, 404);
+      }
       if (now() >= cutoff) return sendError(response, method, 410);
       response.statusCode = 200;
       response.setHeader('Content-Type', contentType);
