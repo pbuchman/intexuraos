@@ -8,6 +8,7 @@ import {
   getErrorMessage,
   getErrorCauseChain,
   IntexuraOSError,
+  MonitoringWatchError,
   serializeError,
 } from '../errors.js';
 
@@ -422,5 +423,15 @@ describe('Error utilities', () => {
 
       expect(chain).toBe('string cause');
     });
+  });
+});
+
+it('keeps the watch error message stable across changing diagnostics', () => {
+  const error = new MonitoringWatchError('disconnected', 56, false);
+  expect(error.message).toBe('Firestore monitoring watch is not synchronized');
+  expect(JSON.parse(JSON.stringify(error))).toEqual({
+    reason: 'disconnected',
+    frameAgeMs: 56,
+    targetCurrent: false,
   });
 });

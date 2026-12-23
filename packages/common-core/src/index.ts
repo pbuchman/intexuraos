@@ -13,6 +13,7 @@ export {
   type ErrorCode,
   ERROR_HTTP_STATUS,
   IntexuraOSError,
+  MonitoringWatchError,
   getErrorMessage,
   getErrorCauseChain,
   type SerializedError,
