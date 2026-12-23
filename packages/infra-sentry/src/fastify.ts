@@ -13,6 +13,7 @@
  * ```
  */
 
+import { MonitoringWatchError } from '@intexuraos/common-core';
 import * as Sentry from '@sentry/node';
 import type { FastifyError, FastifyInstance, FastifyReply } from 'fastify';
 
@@ -161,9 +162,12 @@ export function setupSentryErrorHandler(
       }
     }
 
-    // Log to Pino FIRST - this is our reliable error log
+    // Keep the local log. The scoped capture below owns Sentry reporting.
     request.log.error(
-      errorLogContext(error, matchedPrivatePrefix, 'UNHANDLED_PRIVATE_REQUEST_ERROR'),
+      {
+        ...errorLogContext(error, matchedPrivatePrefix, 'UNHANDLED_PRIVATE_REQUEST_ERROR'),
+        _skipSentry: true,
+      },
       matchedPrivatePrefix === undefined ? 'Unhandled error' : 'Unhandled private request error'
     );
 
@@ -175,6 +179,11 @@ export function setupSentryErrorHandler(
           matchedPrivatePrefix === undefined ? safeRoute : safeRequestUrl(matchedPrivatePrefix);
         scope.setTag('url', requestUrl);
         scope.setTag('method', request.method);
+        if (matchedPrivatePrefix === undefined && error instanceof MonitoringWatchError) {
+          scope.setTag('watch.reason', error.reason);
+          scope.setTag('watch.target_current', String(error.targetCurrent));
+          scope.setTag('watch.frame_age_ms', String(error.frameAgeMs));
+        }
         scope.setContext('request', {
           url: requestUrl,
           method: request.method,
