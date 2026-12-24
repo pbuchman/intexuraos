@@ -644,6 +644,7 @@ describe('drainRetryQueue', () => {
 
       finishLookup();
       await vi.advanceTimersByTimeAsync(0);
+      expect(mockLogger.error).toHaveBeenCalledTimes(1);
       expect(mockDispatchRetryRepo.claimForProcessing).not.toHaveBeenCalled();
       expect(mockTaskDispatcher.dispatch).not.toHaveBeenCalled();
     } finally {
