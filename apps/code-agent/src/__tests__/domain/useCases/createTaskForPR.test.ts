@@ -357,6 +357,7 @@ describe('createTaskForPR', () => {
 
   it.each([
     [true, true],
+    [true, false],
     [false, true],
     [false, false],
   ] as const)('logs Linear fallback for existing issue=%s, already reported=%s', async (existingIssue, alreadyReported) => {
@@ -374,14 +375,14 @@ describe('createTaskForPR', () => {
     });
     const result = await createTaskForPR(deps, request);
     expect(result.ok).toBe(true);
+    const message = existingIssue
+      ? 'Linear issue validation failed, using fallback mode'
+      : 'Linear issue creation failed, using fallback mode';
     if (alreadyReported) {
-      const message = existingIssue
-        ? 'Linear issue validation failed, using fallback mode'
-        : 'Linear issue creation failed, using fallback mode';
       expect(info).toHaveBeenCalledWith({ userId: 'user-123' }, message);
-      expect(warn).not.toHaveBeenCalledWith(expect.anything(), 'Linear issue creation failed, using fallback mode');
+      expect(warn).not.toHaveBeenCalled();
     } else {
-      expect(warn).toHaveBeenCalledWith({ userId: 'user-123' }, 'Linear issue creation failed, using fallback mode');
+      expect(warn).toHaveBeenCalledExactlyOnceWith({ userId: 'user-123' }, message);
     }
   });
 

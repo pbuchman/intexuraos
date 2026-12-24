@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import nock from 'nock';
 import { createLinearIssueService } from '../../../domain/services/linearIssueService.js';
 import { createLinearAgentHttpClient } from '../../../infra/http/linearAgentHttpClient.js';
@@ -17,8 +17,11 @@ describe('linearAgentHttpClient', () => {
 
   let client: LinearAgentClient;
 
-  beforeEach(() => {
+  afterEach(() => {
     nock.cleanAll();
+  });
+
+  beforeEach(() => {
     vi.clearAllMocks();
     client = createLinearAgentHttpClient({
       baseUrl,
