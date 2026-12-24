@@ -1,5 +1,6 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import nock from 'nock';
+import { createLinearIssueService } from '../../../domain/services/linearIssueService.js';
 import { createLinearAgentHttpClient } from '../../../infra/http/linearAgentHttpClient.js';
 import type { LinearAgentClient } from '../../../domain/ports/linearAgentClient.js';
 
@@ -16,14 +17,45 @@ describe('linearAgentHttpClient', () => {
 
   let client: LinearAgentClient;
 
-  beforeEach(() => {
+  afterEach(() => {
     nock.cleanAll();
+  });
+
+  beforeEach(() => {
     vi.clearAllMocks();
     client = createLinearAgentHttpClient({
       baseUrl,
       internalAuthToken,
       timeoutMs: 5000,
     }, mockLogger);
+  });
+
+  it('reports each failed HTTP operation once when title and creation both fall back', async () => {
+    nock(baseUrl).post('/internal/linear/issues/generate-title').reply(503, 'Unavailable');
+    nock(baseUrl).post('/internal/issues', (body: { title: string }) => body.title === 'Fix the bug')
+      .replyWithError('ECONNREFUSED');
+    const service = createLinearIssueService({ linearAgentClient: client, logger: mockLogger });
+
+    const result = await service.ensureIssueExists({ userId: 'test-user', taskPrompt: 'Fix the bug' });
+
+    expect(nock.isDone()).toBe(true);
+    expect(result).toMatchObject({
+      linearIssueTitle: 'Fix the bug',
+      linearIssueType: 'feature',
+      linearFallback: true,
+      linearFallbackAlreadyReported: true,
+      linearFallbackError: expect.stringContaining('ECONNREFUSED'),
+    });
+    expect(mockLogger.error).toHaveBeenCalledTimes(2);
+    expect(mockLogger.error).toHaveBeenNthCalledWith(1, expect.any(Object), 'linear-agent generateTitle failed');
+    expect(mockLogger.error).toHaveBeenNthCalledWith(2, expect.any(Object), 'linear-agent request failed');
+    expect(mockLogger.warn).not.toHaveBeenCalled();
+    expect(mockLogger.info).toHaveBeenCalledWith(
+      { code: 'UNAVAILABLE' }, 'LLM title generation failed, using raw prompt'
+    );
+    expect(mockLogger.info).toHaveBeenCalledWith(
+      { code: 'UNKNOWN' }, 'Failed to create Linear issue, using fallback mode'
+    );
   });
 
   describe('createIssue', () => {
@@ -127,6 +159,21 @@ describe('linearAgentHttpClient', () => {
       }));
     });
 
+    it('reports an invalid creation response once', async () => {
+      nock(baseUrl).post('/internal/issues').reply(200, { success: true });
+      const result = await client.createIssue({
+        userId: 'test-user',
+        title: 'Test',
+        description: 'Test',
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: 'UNKNOWN', message: 'Invalid response from linear-agent', alreadyReported: true },
+      });
+      expect(mockLogger.error).toHaveBeenCalledTimes(1);
+      expect(mockLogger.error).toHaveBeenCalledWith(expect.any(Object), 'Invalid response from linear-agent');
+    });
+
     it('should return UNAVAILABLE on 500 error', async () => {
       nock(baseUrl)
         .post('/internal/issues')
@@ -141,6 +188,8 @@ describe('linearAgentHttpClient', () => {
       });
 
       if (!result.ok) {
+        expect(result.error.alreadyReported).toBe(true);
+        expect(mockLogger.error).toHaveBeenCalledTimes(1);
         expect(result.error.code).toBe('UNAVAILABLE');
         expect(result.error.message).toBe('linear-agent unavailable');
         expect(mockLogger.error).toHaveBeenCalledWith(
@@ -166,6 +215,8 @@ describe('linearAgentHttpClient', () => {
       });
 
       if (!result.ok) {
+        expect(result.error.alreadyReported).toBe(true);
+        expect(mockLogger.error).toHaveBeenCalledTimes(1);
         expect(result.error.code).toBe('RATE_LIMITED');
         expect(result.error.message).toBe('Linear API rate limited');
       } else {
@@ -187,6 +238,8 @@ describe('linearAgentHttpClient', () => {
       });
 
       if (!result.ok) {
+        expect(result.error.alreadyReported).toBe(true);
+        expect(mockLogger.error).toHaveBeenCalledTimes(1);
         expect(result.error.code).toBe('INVALID_REQUEST');
         expect(result.error.message).toBe('Bad Request');
       } else {
@@ -209,6 +262,8 @@ describe('linearAgentHttpClient', () => {
       });
 
       if (!result.ok) {
+        expect(result.error.alreadyReported).toBe(true);
+        expect(mockLogger.error).toHaveBeenCalledTimes(1);
         expect(result.error.code).toBe('UNAVAILABLE');
         expect(result.error.message).toBe('Request timed out');
         expect(mockLogger.error).toHaveBeenCalledWith(
@@ -234,6 +289,8 @@ describe('linearAgentHttpClient', () => {
       });
 
       if (!result.ok) {
+        expect(result.error.alreadyReported).toBe(true);
+        expect(mockLogger.error).toHaveBeenCalledTimes(1);
         expect(result.error.code).toBe('UNKNOWN');
         expect(result.error.message).toContain('ECONNREFUSED');
       } else {
@@ -781,6 +838,8 @@ describe('linearAgentHttpClient', () => {
       });
 
       if (!result.ok) {
+        expect(result.error.alreadyReported).toBe(true);
+        expect(mockLogger.error).toHaveBeenCalledTimes(1);
         expect(result.error.code).toBe('UNAVAILABLE');
         expect(mockLogger.error).toHaveBeenCalledWith(
           { status: 500, error: 'Internal Server Error' },
@@ -826,6 +885,8 @@ describe('linearAgentHttpClient', () => {
       });
 
       if (!result.ok) {
+        expect(result.error.alreadyReported).toBe(true);
+        expect(mockLogger.error).toHaveBeenCalledTimes(1);
         expect(result.error.code).toBe('UNKNOWN');
         expect(result.error.message).toBe('Invalid response from linear-agent');
         expect(mockLogger.error).toHaveBeenCalledWith(
@@ -850,6 +911,8 @@ describe('linearAgentHttpClient', () => {
       });
 
       if (!result.ok) {
+        expect(result.error.alreadyReported).toBe(true);
+        expect(mockLogger.error).toHaveBeenCalledTimes(1);
         expect(result.error.code).toBe('UNAVAILABLE');
         expect(result.error.message).toBe('Request timed out');
         expect(mockLogger.error).toHaveBeenCalledWith(
@@ -873,6 +936,8 @@ describe('linearAgentHttpClient', () => {
       });
 
       if (!result.ok) {
+        expect(result.error.alreadyReported).toBe(true);
+        expect(mockLogger.error).toHaveBeenCalledTimes(1);
         expect(result.error.code).toBe('UNKNOWN');
         expect(result.error.message).toContain('ECONNREFUSED');
         expect(mockLogger.error).toHaveBeenCalledWith(
