@@ -617,6 +617,36 @@ describe('drainRetryQueue', () => {
     expect(mockCodeTaskRepo.findById).not.toHaveBeenCalled();
   });
 
+  it('releases the guard after a stalled lookup and ignores its late result', async () => {
+    vi.useFakeTimers();
+    try {
+      let finishLookup!: () => void;
+      mockDispatchRetryRepo.findOldest.mockImplementationOnce(() =>
+        new Promise((resolve) => {
+          finishLookup = (): void => resolve(ok(sampleNewTaskRetry));
+        })
+      ).mockResolvedValueOnce(ok(null));
+
+      const stalled = drainRetryQueue(buildDeps());
+      await vi.advanceTimersByTimeAsync(9999);
+      expect(await drainRetryQueue(buildDeps())).toEqual(ok({ action: 'skipped' }));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(mockLogger.error).toHaveBeenCalledWith(
+        { timeoutMs: 10000 }, 'Retry queue lookup timed out'
+      );
+      expect(await stalled).toEqual(ok({ action: 'failed' }));
+      expect(await drainRetryQueue(buildDeps())).toEqual(ok({ action: 'empty' }));
+      expect(vi.getTimerCount()).toBe(0);
+
+      finishLookup();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mockDispatchRetryRepo.claimForProcessing).not.toHaveBeenCalled();
+      expect(mockTaskDispatcher.dispatch).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('returns skipped on concurrent drain', async () => {
     // Simulate long-running drain
     mockDispatchRetryRepo.findOldest.mockImplementation(() =>
