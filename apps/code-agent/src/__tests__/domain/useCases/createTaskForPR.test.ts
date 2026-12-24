@@ -355,7 +355,11 @@ describe('createTaskForPR', () => {
     request = createDefaultRequest();
   });
 
-  it.each([true, false])('keeps fallback logging owned by validation only for an existing issue (%s)', async (existingIssue) => {
+  it.each([
+    [true, true],
+    [false, true],
+    [false, false],
+  ] as const)('logs Linear fallback for existing issue=%s, already reported=%s', async (existingIssue, alreadyReported) => {
     request.prTitle = existingIssue ? '[INT-123] Fix the bug' : 'Fix the bug';
     const info = vi.fn();
     const warn = vi.fn();
@@ -364,14 +368,17 @@ describe('createTaskForPR', () => {
       linearIssueTitle: 'Fallback',
       linearFallback: true,
       linearFallbackError: 'Unavailable',
-      linearFallbackAlreadyReported: existingIssue,
+      linearFallbackAlreadyReported: alreadyReported,
       linearIssueLabels: [],
       hasChildren: false,
     });
     const result = await createTaskForPR(deps, request);
     expect(result.ok).toBe(true);
-    if (existingIssue) {
-      expect(info).toHaveBeenCalledWith({ userId: 'user-123' }, 'Linear issue validation failed, using fallback mode');
+    if (alreadyReported) {
+      const message = existingIssue
+        ? 'Linear issue validation failed, using fallback mode'
+        : 'Linear issue creation failed, using fallback mode';
+      expect(info).toHaveBeenCalledWith({ userId: 'user-123' }, message);
       expect(warn).not.toHaveBeenCalledWith(expect.anything(), 'Linear issue creation failed, using fallback mode');
     } else {
       expect(warn).toHaveBeenCalledWith({ userId: 'user-123' }, 'Linear issue creation failed, using fallback mode');

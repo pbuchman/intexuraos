@@ -286,7 +286,12 @@ export async function createTaskForPR(
 
   if (linearResult.linearFallback) {
     if (linearResult.linearFallbackAlreadyReported === true) {
-      logger.info({ userId }, 'Linear issue validation failed, using fallback mode');
+      logger.info(
+        { userId },
+        existingLinearIssueId === undefined
+          ? 'Linear issue creation failed, using fallback mode'
+          : 'Linear issue validation failed, using fallback mode'
+      );
     } else {
       logger.warn({ userId }, 'Linear issue creation failed, using fallback mode');
     }
