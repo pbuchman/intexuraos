@@ -77,8 +77,7 @@ function main() {
       '\n💡 Available utilities:\n' +
         '   formatDate(isoDate)         → "Jan 15, 2025"\n' +
         '   formatDateTime(isoDate)     → "Jan 15, 2025, 2:30 PM"\n' +
-        '   formatRelative(isoDate)     → "5m ago" / "Jan 15, 2025"\n' +
-        '   formatDateForInput(isoDate) → "2025-01-15"\n'
+        '   formatRelative(isoDate)     → "5m ago" / "Jan 15, 2025"\n'
     );
     process.exit(1);
   } catch (error) {

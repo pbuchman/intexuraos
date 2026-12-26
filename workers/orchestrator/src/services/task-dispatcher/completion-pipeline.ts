@@ -22,7 +22,6 @@ import {
   pickCompletionAgentType as pickCompletionAgentTypeFn,
   resolveTaskRuntime as resolveTaskRuntimeFn,
 } from './lifecycle.js';
-import { WORKER_TYPES } from '../isolation/types.js';
 import { classifyAttempt, type AttemptClassification } from './classify-attempt.js';
 import { buildAgentFailureError, buildRuntimeHardErrorMessage } from './error-messages.js';
 import { decideCompletionOutcome, type CompletionOutcome } from './decide-outcome.js';
@@ -580,7 +579,6 @@ export class CompletionPipeline {
     /* v8 ignore stop @preserve */
 
     // [INT-1461/INT-1470] Route retry/accept/fail decisions through the pure policy function.
-    const tier = WORKER_TYPES[task.workerType].telemetryExpectation;
     const outcome: CompletionOutcome = decideCompletionOutcome({
       verdict: {
         passed: verification.missingRequired.length === 0,
@@ -588,7 +586,6 @@ export class CompletionPipeline {
         telemetryMissingFields: verification.telemetryMissing,
         agentData: verification.data,
       },
-      tier,
       exitCode,
       attempt,
       maxAttempts,
@@ -649,7 +646,7 @@ export class CompletionPipeline {
       if (outcome.telemetryAccepted) {
         ctx.appendOrchestratorTaskLog(
           task.taskId,
-          `Telemetry incomplete but accepted (worker=${task.workerType} tier=optional): ${verification.telemetryMissing.join(', ')}`
+          `Telemetry incomplete but accepted (worker=${task.workerType}): ${verification.telemetryMissing.join(', ')}`
         );
         ctx.logger.warn(
           {
@@ -659,7 +656,7 @@ export class CompletionPipeline {
             telemetryMissingFields: verification.telemetryMissing,
             [SKIP_SENTRY_KEY]: true,
           },
-          'Accepting task despite missing telemetry (optional tier)'
+          'Accepting task despite missing telemetry'
         );
         /* v8 ignore start -- ts-type: Array.at(-1) return type is T|undefined; we unconditionally pushed to verificationHistory above so lastVerification is always defined here — the undefined arm is unreachable @preserve */
         const lastVerification = task.verificationHistory.at(-1);
@@ -674,7 +671,7 @@ export class CompletionPipeline {
       ctx.appendOrchestratorTaskLog(
         task.taskId,
         outcome.telemetryAccepted
-          ? 'Completion accepted (telemetry incomplete, tier=optional)'
+          ? 'Completion accepted (telemetry incomplete)'
           : 'Completion verification passed'
       );
       await ctx.flushTaskLogs(task.taskId);
@@ -686,10 +683,7 @@ export class CompletionPipeline {
         completionAgentType
       );
 
-      // Compliance validation for execution tasks only. Tier=optional accepted tasks skip
-      // compliance because weak models that skipped telemetry will also have skipped
-      // superpowers usage — compliance would produce false failures.
-      /* v8 ignore start -- source-map: void fire-and-forget compliance validation branches misattributed by v8; detached promise created by void expression not tracked by coverage instrumentation @preserve */
+      // Incomplete execution telemetry can produce false compliance failures.
       let complianceInput: ComplianceValidationInput | undefined;
       if (
         !outcome.telemetryAccepted &&
@@ -704,7 +698,7 @@ export class CompletionPipeline {
       } else if (outcome.telemetryAccepted && completionAgentType === 'execution') {
         ctx.appendOrchestratorTaskLog(
           task.taskId,
-          'Skipping compliance validation for tier=optional accepted execution task'
+          'Skipping compliance validation for execution task with incomplete telemetry'
         );
       }
 
@@ -733,7 +727,6 @@ export class CompletionPipeline {
           })()
         );
       }
-      /* v8 ignore stop @preserve */
       return;
     }
 

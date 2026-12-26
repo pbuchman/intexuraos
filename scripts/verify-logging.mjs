@@ -14,8 +14,9 @@
  * - Runtime-passed pattern (execute(input, { logger }))
  */
 
-import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join, resolve, relative, dirname, basename } from 'node:path';
+import { findTsFiles } from './lib/find-ts-files.mjs';
 
 const repoRoot = resolve(import.meta.dirname, '..');
 
@@ -37,33 +38,6 @@ function findServicesFiles() {
     const servicesFile = join(appsDir, app, 'src', 'services.ts');
     if (existsSync(servicesFile)) {
       files.push(servicesFile);
-    }
-  }
-
-  return files;
-}
-
-/**
- * Find all TypeScript files in a directory recursively.
- */
-function findTsFiles(dir, files = []) {
-  if (!existsSync(dir)) {
-    return files;
-  }
-
-  for (const entry of readdirSync(dir)) {
-    const fullPath = join(dir, entry);
-    const stat = statSync(fullPath);
-
-    if (
-      stat.isDirectory() &&
-      entry !== 'node_modules' &&
-      entry !== 'dist' &&
-      entry !== '__tests__'
-    ) {
-      findTsFiles(fullPath, files);
-    } else if (entry.endsWith('.ts') && !entry.endsWith('.test.ts') && !entry.endsWith('.d.ts')) {
-      files.push(fullPath);
     }
   }
 

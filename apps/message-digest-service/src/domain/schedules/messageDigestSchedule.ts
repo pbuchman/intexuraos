@@ -43,8 +43,6 @@ export interface MessageDigestSchedulePreview {
   timeZone: string;
 }
 
-export type DailyMessageDigestSchedulePreview = MessageDigestSchedulePreview;
-
 export interface ManualMessageDigestBoundary {
   manualBoundary: string;
   nextBoundary: string;
@@ -112,13 +110,6 @@ export function getMessageDigestLocalDateRange(input: {
   });
 }
 
-export function previewDailyMessageDigestSchedule(input: {
-  schedule: DailyMessageDigestSchedule;
-  evaluatedAt: string;
-}): Result<DailyMessageDigestSchedulePreview, MessageDigestScheduleError> {
-  return previewMessageDigestSchedule(input);
-}
-
 export function previewMessageDigestSchedule(input: {
   schedule: MessageDigestSchedule;
   evaluatedAt: string;
@@ -133,13 +124,6 @@ export function previewMessageDigestSchedule(input: {
     nextBoundary: next.value,
     timeZone: input.schedule.timeZone,
   });
-}
-
-export function getDailyMessageDigestBoundaryAtOrBefore(
-  schedule: DailyMessageDigestSchedule,
-  instant: string
-): Result<string, MessageDigestScheduleError> {
-  return getMessageDigestBoundaryAtOrBefore(schedule, instant);
 }
 
 export function getMessageDigestBoundaryAtOrBefore(
@@ -157,13 +141,6 @@ export function getMessageDigestBoundaryAtOrBefore(
     if (boundaryMs <= instantMs) return ok(new Date(boundaryMs).toISOString());
   }
   throw new Error('Unable to resolve preceding Message Digest boundary');
-}
-
-export function getNextDailyMessageDigestBoundary(
-  schedule: DailyMessageDigestSchedule,
-  instant: string
-): Result<string, MessageDigestScheduleError> {
-  return getNextMessageDigestBoundary(schedule, instant);
 }
 
 export function getNextMessageDigestBoundary(

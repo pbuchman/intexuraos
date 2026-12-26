@@ -127,15 +127,3 @@ export async function saveResearchSettings(
     });
   }
 }
-
-/**
- * Save researchPageId for a user.
- * @deprecated Use saveResearchSettings instead.
- */
-export async function saveResearchPageId(
-  userId: string,
-  researchPageId: string
-): Promise<Result<ResearchExportSettings, ResearchExportSettingsError>> {
-  // For backwards compatibility, provide default values for title and url
-  return await saveResearchSettings(userId, researchPageId, '', '');
-}

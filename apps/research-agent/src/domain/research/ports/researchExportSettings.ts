@@ -10,16 +10,6 @@ export interface ResearchExportSettingsError {
   message: string;
 }
 
-export interface ResearchExportSettings {
-  researchPageId: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
 export interface ResearchExportSettingsPort {
   getResearchPageId(userId: string): Promise<Result<string | null, ResearchExportSettingsError>>;
-  saveResearchPageId(
-    userId: string,
-    pageId: string
-  ): Promise<Result<ResearchExportSettings, ResearchExportSettingsError>>;
 }

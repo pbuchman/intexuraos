@@ -244,17 +244,6 @@ export class DockerVolume {
     }
   }
 
-  async createTaskDirectories(
-    taskId: string,
-    runtime: WorkerRuntime
-  ): Promise<{ taskSecretsPath: string; taskRuntimeHomePath: string }> {
-    const taskSecretsPath = this.getTaskSecretsPath(taskId);
-    const taskRuntimeHomePath = this.getTaskRuntimeHomePath(taskId, runtime);
-    await fs.promises.mkdir(taskSecretsPath, { recursive: true, mode: 0o700 });
-    await fs.promises.mkdir(taskRuntimeHomePath, { recursive: true, mode: 0o700 });
-    return { taskSecretsPath, taskRuntimeHomePath };
-  }
-
   buildBinds(opts: BuildBindsOpts): string[] {
     const {
       worktreePath,

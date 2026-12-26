@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { normalizeTimestamp } from '../normalizeTimestamp.js';
 import { getMessageDigestDeliveryOutboxId } from '../messageDigestIds.js';
 import type { MessageDigestDispatchOutbox, MessageDigestRun } from '../models/messageDigestRun.js';
 import type { MessageDigestWhatsAppClient } from '../ports/messageDigestClients.js';
@@ -238,11 +239,6 @@ function normalizeInput(input: RetryMessageDigestRunInput): RetryMessageDigestRu
     return null;
   }
   return { userId, definitionId, runId, requestId };
-}
-
-function normalizeTimestamp(value: string): string | null {
-  const timestamp = Date.parse(value);
-  return Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : null;
 }
 
 function digest(parts: readonly string[]): string {

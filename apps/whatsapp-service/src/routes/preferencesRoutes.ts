@@ -8,16 +8,13 @@
  * published on Pub/Sub, never read by other services.
  */
 import type { FastifyPluginCallback, FastifyReply, FastifyRequest } from 'fastify';
-import { z } from 'zod';
 import { logIncomingRequest, requireAuth } from '@intexuraos/common-http';
 import { getServices } from '../services.js';
 import type { NotificationLevel } from '../domain/whatsapp/index.js';
 
-const putSchema = z.object({
-  notificationLevel: z.enum(['all', 'important']),
-});
-
-type PutBody = z.infer<typeof putSchema>;
+interface PutBody {
+  notificationLevel: NotificationLevel;
+}
 
 export const preferencesRoutes: FastifyPluginCallback = (fastify, _opts, done) => {
   fastify.get(
@@ -168,18 +165,7 @@ export const preferencesRoutes: FastifyPluginCallback = (fastify, _opts, done) =
         return;
       }
 
-      const parsed = putSchema.safeParse(request.body);
-      /* v8 ignore start -- schema: Fastify schema validation rejects invalid bodies before this handler runs, so zod's !success branch is unreachable from tests; the global setupSentryErrorHandler returns 400 INVALID_REQUEST first and this zod call cannot be triggered @preserve */
-      if (!parsed.success) {
-        const errors = parsed.error.errors.map((e) => ({
-          path: e.path.join('.'),
-          message: e.message,
-        }));
-        return await reply.fail('INVALID_REQUEST', 'Validation failed', undefined, { errors });
-      }
-      /* v8 ignore stop @preserve */
-
-      const level: NotificationLevel = parsed.data.notificationLevel;
+      const level = request.body.notificationLevel;
       const { notificationPreferencesRepository } = getServices();
       const result = await notificationPreferencesRepository.savePreferences(user.userId, level);
       if (!result.ok) {

@@ -267,10 +267,6 @@ export function providerToKeyField(provider: ExecutableLlmProvider): string {
   return provider;
 }
 
-function normalizeLegacyModelPreference(model: string): DefaultEligibleModel {
-  return normalizeLlmModelPreferenceForRead(model);
-}
-
 function resolveOpenRouterApiKey(
   userApiKey: unknown,
   platformApiKey: string | undefined
@@ -420,11 +416,11 @@ export function createUserServiceClient(
           settingsBody.data.llmPreferences?.defaultModel ?? DEFAULT_PLATFORM_LLM_MODEL;
         const fallbackModelRaw = settingsBody.data.llmPreferences?.fallbackModel;
 
-        const defaultModel = normalizeLegacyModelPreference(rawModel);
+        const defaultModel = normalizeLlmModelPreferenceForRead(rawModel);
         const fallbackModel =
           fallbackModelRaw === undefined
             ? undefined
-            : normalizeLegacyModelPreference(fallbackModelRaw);
+            : normalizeLlmModelPreferenceForRead(fallbackModelRaw);
 
         const provider = LlmProviders.OpenRouter;
 

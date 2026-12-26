@@ -1,3 +1,4 @@
+import { normalizeTimestamp } from '../normalizeTimestamp.js';
 import type {
   MessageDigestDefinition,
   MessageDigestSchedule,
@@ -232,9 +233,4 @@ function isValidEnvelope(input: UpdateMessageDigestInput): boolean {
 
 function nextInstructionRevision(current: string): string {
   return /^\d+$/u.test(current) ? String(Number(current) + 1) : `${current}.next`;
-}
-
-function normalizeTimestamp(value: string): string | null {
-  const timestamp = Date.parse(value);
-  return Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : null;
 }

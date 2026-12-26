@@ -200,10 +200,6 @@ export function toTimestamp(value: unknown, fieldName = 'timestamp'): Timestamp 
   return timestamp;
 }
 
-function optionalTimestamp(value: unknown): Timestamp | undefined {
-  return parseTimestamp(value);
-}
-
 function nullableTimestamp(value: unknown): Timestamp | null {
   return parseTimestamp(value) ?? null;
 }
@@ -282,7 +278,7 @@ export function docToSummary(data: Record<string, unknown>): TaskGroupSummary {
       ? { taskLifecycleAtById: Object.fromEntries(
         Object.entries(data['taskLifecycleAtById'] as Record<string, unknown>)
           .flatMap(([id, at]) => {
-            const timestamp = optionalTimestamp(at);
+            const timestamp = parseTimestamp(at);
             return timestamp === undefined ? [] : [[id, timestamp]];
           }),
       ) }
@@ -293,7 +289,7 @@ export function docToSummary(data: Record<string, unknown>): TaskGroupSummary {
       : {}),
     ...(data['latestTaskCreatedAt'] !== undefined && data['latestTaskCreatedAt'] !== null
       ? ((): { latestTaskCreatedAt?: Timestamp } => {
-        const timestamp = optionalTimestamp(data['latestTaskCreatedAt']);
+        const timestamp = parseTimestamp(data['latestTaskCreatedAt']);
         return timestamp === undefined ? {} : { latestTaskCreatedAt: timestamp };
       })()
       : {}),
@@ -322,7 +318,7 @@ export function docToSummary(data: Record<string, unknown>): TaskGroupSummary {
       : null,
     ...(data['latestMergeReadyDecisionAt'] !== undefined && data['latestMergeReadyDecisionAt'] !== null
       ? ((): { latestMergeReadyDecisionAt?: Timestamp } => {
-        const timestamp = optionalTimestamp(data['latestMergeReadyDecisionAt']);
+        const timestamp = parseTimestamp(data['latestMergeReadyDecisionAt']);
         return timestamp === undefined ? {} : { latestMergeReadyDecisionAt: timestamp };
       })()
       : {}),
@@ -342,7 +338,7 @@ export function docToSummary(data: Record<string, unknown>): TaskGroupSummary {
         : null,
     ...(data['latestReviewUpdatedAt'] !== undefined && data['latestReviewUpdatedAt'] !== null
       ? ((): { latestReviewUpdatedAt?: Timestamp } => {
-        const timestamp = optionalTimestamp(data['latestReviewUpdatedAt']);
+        const timestamp = parseTimestamp(data['latestReviewUpdatedAt']);
         return timestamp === undefined ? {} : { latestReviewUpdatedAt: timestamp };
       })()
       : {}),
@@ -351,7 +347,7 @@ export function docToSummary(data: Record<string, unknown>): TaskGroupSummary {
       : {}),
     ...(data['representativePrUpdatedAt'] !== undefined && data['representativePrUpdatedAt'] !== null
       ? ((): { representativePrUpdatedAt?: Timestamp } => {
-        const timestamp = optionalTimestamp(data['representativePrUpdatedAt']);
+        const timestamp = parseTimestamp(data['representativePrUpdatedAt']);
         return timestamp === undefined ? {} : { representativePrUpdatedAt: timestamp };
       })()
       : {}),
@@ -372,7 +368,7 @@ export function docToSummary(data: Record<string, unknown>): TaskGroupSummary {
       : {}),
     ...(data['labelsUpdatedAt'] !== undefined && data['labelsUpdatedAt'] !== null
       ? ((): { labelsUpdatedAt?: Timestamp } => {
-        const timestamp = optionalTimestamp(data['labelsUpdatedAt']);
+        const timestamp = parseTimestamp(data['labelsUpdatedAt']);
         return timestamp === undefined ? {} : { labelsUpdatedAt: timestamp };
       })()
       : {}),

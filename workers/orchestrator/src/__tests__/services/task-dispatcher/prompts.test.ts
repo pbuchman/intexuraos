@@ -17,7 +17,6 @@ const mockLogger = {
   warn: vi.fn(),
   error: vi.fn(),
   debug: vi.fn(),
-  child: vi.fn(),
 };
 
 describe('FATAL_EXIT_CODE_PREFIX + hasFatalExitCodeField', () => {
@@ -118,6 +117,11 @@ describe('buildResumePreamble', () => {
     expect(preamble).toContain('gh pr view --json state,mergedAt,number');
     expect(preamble).toContain('If PR is MERGED or CLOSED or NO_PR:');
     expect(preamble).toContain('If PR is OPEN:');
+    expect(preamble).toContain('[RESUME PRE-FLIGHT');
+    expect(preamble).toContain('git checkout -b followup/');
+    expect(preamble).toContain('unaddressed PR comments');
+    expect(preamble).toContain('---');
+    expect(preamble.endsWith('\n')).toBe(true);
   });
 
   it('uses the numbered gh pr view command when continuationPrNumber is set', () => {
@@ -132,6 +136,8 @@ describe('buildResumePreamble', () => {
       continuationPrBranch: 'feature/int-100',
     } as Task;
     const preamble = buildResumePreamble(task);
+    expect(preamble).toContain('gh pr view 42 --json state,mergedAt,number');
+    expect(preamble).not.toContain('gh pr view --json state,mergedAt,number');
     expect(preamble).toContain('git push origin HEAD:feature/int-100');
     expect(preamble).toContain(
       'If the message below references a PR comment or review, address it'
@@ -149,6 +155,15 @@ describe('buildActiveGoalSection', () => {
     expect(section).not.toContain('If PR is OPEN:');
   });
 
+  it('keeps multiline PR comments without the resume instructions', () => {
+    const message =
+      '[PR Comment] New comment on PR #849\nFrom: @pbuchman\nThe commenter said:\nFix the bug';
+    const section = buildActiveGoalSection(undefined, buildResumePreamble() + message);
+    expect(section).toContain('[ACTIVE GOAL');
+    expect(section).toContain(message);
+    expect(section).not.toContain('[RESUME PRE-FLIGHT');
+  });
+
   it('preserves the prompt verbatim when the preamble is not present', () => {
     const section = buildActiveGoalSection(undefined, 'naked prompt');
     expect(section).toContain('[ACTIVE GOAL — HIGHEST PRIORITY]');
@@ -157,13 +172,22 @@ describe('buildActiveGoalSection', () => {
 });
 
 describe('parseRebaseResultOutput', () => {
+  it('defaults conflict files to an empty list after successful rebase', () => {
+    const output = JSON.stringify({ attempted: true, success: true });
+    expect(parseRebaseResultOutput(output, 'task-1', mockLogger)).toEqual({
+      attempted: true,
+      success: true,
+      conflictFiles: [],
+    });
+  });
+
   it('returns a typed rebaseResult object for a well-formed attempt', () => {
     const output = JSON.stringify({
       attempted: true,
       success: false,
       conflictFiles: ['a.ts', 'b.ts'],
     });
-    const result = parseRebaseResultOutput(output, 'task-1', mockLogger as never);
+    const result = parseRebaseResultOutput(output, 'task-1', mockLogger);
     expect(result).toEqual({
       attempted: true,
       success: false,
@@ -173,18 +197,27 @@ describe('parseRebaseResultOutput', () => {
 
   it('returns not-required rebase evidence for attempted=false', () => {
     const output = JSON.stringify({ attempted: false });
-    const result = parseRebaseResultOutput(output, 'task-1', mockLogger as never);
+    const result = parseRebaseResultOutput(output, 'task-1', mockLogger);
     expect(result).toEqual({ attempted: false, reason: 'not_required' });
   });
 
   it('returns undefined when the JSON does not include attempted=true', () => {
-    const result = parseRebaseResultOutput('{}', 'task-1', mockLogger as never);
+    const result = parseRebaseResultOutput('{}', 'task-1', mockLogger);
     expect(result).toBeUndefined();
   });
 
+  it.each([{ success: true }, { attempted: true, success: 'yes' }])(
+    'rejects malformed rebase fields in %j',
+    (payload) => {
+      expect(
+        parseRebaseResultOutput(JSON.stringify(payload), 'task-1', mockLogger)
+      ).toBeUndefined();
+    }
+  );
+
   it('returns undefined and logs a warning for malformed JSON', () => {
     mockLogger.warn.mockReset();
-    const result = parseRebaseResultOutput('{ bad json', 'task-1', mockLogger as never);
+    const result = parseRebaseResultOutput('{ bad json', 'task-1', mockLogger);
     expect(result).toBeUndefined();
     expect(mockLogger.warn).toHaveBeenCalledWith(
       expect.objectContaining({ taskId: 'task-1' }),
@@ -203,16 +236,16 @@ describe('parseContinuationPrOutput', () => {
       state: 'OPEN',
       mergedAt: null,
     };
-    expect(
-      parseContinuationPrOutput('task-1', JSON.stringify(payload), mockLogger as never)
-    ).toEqual(payload);
+    expect(parseContinuationPrOutput('task-1', JSON.stringify(payload), mockLogger)).toEqual(
+      payload
+    );
   });
 
   it('returns undefined and logs a warning when the output is not valid JSON', () => {
     mockLogger.warn.mockReset();
-    expect(parseContinuationPrOutput('task-1', 'not json', mockLogger as never)).toBeUndefined();
+    expect(parseContinuationPrOutput('task-1', 'not json', mockLogger)).toBeUndefined();
     expect(mockLogger.warn).toHaveBeenCalledWith(
-      expect.objectContaining({ taskId: 'task-1' }),
+      expect.objectContaining({ taskId: 'task-1', prOutput: 'not json' }),
       'Failed to parse continuation PR output'
     );
   });

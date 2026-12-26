@@ -31,18 +31,19 @@ export function decodeIntexMessageIngestPushEnvelope(body: unknown): DecodedInte
   const decoded = decodeJson(data);
   const matrix = matrixCorpusSignedIngestV1Schema.safeParse(decoded);
   if (matrix.success) return { kind: 'matrix_corpus', envelope: matrix.data };
-  if (
-    decoded !== null &&
-    typeof decoded === 'object' &&
-    (decoded as Record<string, unknown>)['kind'] === 'matrix_corpus_ingest'
-  )
+  if (decoded === null || typeof decoded !== 'object') {
+    throw new Error('Invalid intex.message.ingest event');
+  }
+
+  const event = decoded as Record<string, unknown>;
+  if (event['kind'] === 'matrix_corpus_ingest') {
     throw new Error('Invalid Matrix corpus ingest event');
-  const eventType = extractEventType(decoded);
-  if (eventType !== 'intex.message.ingest') {
+  }
+  if (event['type'] !== 'intex.message.ingest') {
     throw new Error('Expected intex.message.ingest event');
   }
 
-  return { kind: 'ordinary', message: toIntexIncomingMessage(decoded) };
+  return { kind: 'ordinary', message: toIntexIncomingMessage(event) };
 }
 
 function extractData(body: unknown): string {
@@ -66,15 +67,7 @@ function decodeJson(data: string): unknown {
   }
 }
 
-function toIntexIncomingMessage(value: unknown): IntexIncomingMessage {
-  /* v8 ignore start -- upstream: prior check in extractEventType validates decoded object values, so this defensive guard is unreachable @preserve */
-  if (value === null || typeof value !== 'object') {
-    throw new Error('Invalid intex.message.ingest event');
-  }
-  /* v8 ignore stop @preserve */
-
-  const event = value as Record<string, unknown>;
-  const type = requiredString(event, 'type');
+function toIntexIncomingMessage(event: Record<string, unknown>): IntexIncomingMessage {
   const userId = requiredString(event, 'userId');
   const messageId = requiredString(event, 'messageId');
   const text = requiredStringAllowingEmpty(event, 'text');
@@ -86,7 +79,7 @@ function toIntexIncomingMessage(value: unknown): IntexIncomingMessage {
   const buttonResponse = optionalButtonResponse(event);
 
   return {
-    type: type as IntexIncomingMessage['type'],
+    type: 'intex.message.ingest',
     userId,
     messageId,
     text,
@@ -100,15 +93,6 @@ function toIntexIncomingMessage(value: unknown): IntexIncomingMessage {
       ? {}
       : { notificationContext: notificationContextSchema.parse(event['notificationContext']) }),
   };
-}
-
-function extractEventType(value: unknown): string | null {
-  if (value === null || typeof value !== 'object') {
-    throw new Error('Invalid intex.message.ingest event');
-  }
-
-  const type = (value as Record<string, unknown>)['type'];
-  return typeof type === 'string' ? type : null;
 }
 
 function requiredString(event: Record<string, unknown>, key: string): string {

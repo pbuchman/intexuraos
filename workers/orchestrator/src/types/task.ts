@@ -15,9 +15,9 @@ export interface TaskVerificationRecord {
   attempt: number;
   passed: boolean;
   missingFields: string[];
-  /** Memory-telemetry fields missing at this attempt. Separate from missingFields because they may be non-blocking for optional-tier workers. Absent in records written before the tiered-telemetry change. */
+  /** Non-blocking memory telemetry missing from this attempt. Absent in older records. */
   telemetryMissingFields?: string[];
-  /** True when this attempt was accepted despite missing telemetry (tier=optional). Absent or false otherwise. */
+  /** True when this attempt was accepted despite missing telemetry. Absent or false otherwise. */
   telemetryAccepted?: boolean;
   verifierFailure: boolean;
   createdAt: string;
