@@ -3,7 +3,6 @@ import { setFirestore } from '@intexuraos/infra-firestore';
 import { isErr, isOk } from '@intexuraos/common-core';
 import {
   getResearchPageId,
-  saveResearchPageId,
   getResearchSettings,
   saveResearchSettings,
 } from '../researchExportSettingsRepository.js';
@@ -179,12 +178,12 @@ describe('ResearchExportSettingsRepository', () => {
     });
   });
 
-  describe('saveResearchPageId', () => {
+  describe('saveResearchSettings with blank title and URL', () => {
     it('creates new settings document when user has no settings', async () => {
       const userId = 'user-new';
       const pageId = 'page-xyz';
 
-      const result = await saveResearchPageId(userId, pageId);
+      const result = await saveResearchSettings(userId, pageId, '', '');
 
       expect(isOk(result)).toBe(true);
       if (isOk(result)) {
@@ -208,6 +207,8 @@ describe('ResearchExportSettingsRepository', () => {
         | undefined;
       expect(doc).toBeDefined();
       expect(doc?.researchPageId).toBe(pageId);
+      expect(doc?.researchPageTitle).toBe('');
+      expect(doc?.researchPageUrl).toBe('');
     });
 
     it('updates existing settings and preserves createdAt', async () => {
@@ -228,7 +229,7 @@ describe('ResearchExportSettingsRepository', () => {
       });
       store.set('research_export_settings', collection);
 
-      const result = await saveResearchPageId(userId, newPageId);
+      const result = await saveResearchSettings(userId, newPageId, '', '');
 
       expect(isOk(result)).toBe(true);
       if (isOk(result)) {
@@ -260,7 +261,7 @@ describe('ResearchExportSettingsRepository', () => {
       });
       store.set('research_export_settings', collection);
 
-      const result = await saveResearchPageId(userId, pageId);
+      const result = await saveResearchSettings(userId, pageId, '', '');
 
       expect(isOk(result)).toBe(true);
       if (isOk(result)) {
@@ -289,7 +290,7 @@ describe('ResearchExportSettingsRepository', () => {
       // @ts-expect-error -- Fake Firestore that throws errors
       setFirestore(errorFirestore);
 
-      const result = await saveResearchPageId('user-error', 'page-error');
+      const result = await saveResearchSettings('user-error', 'page-error', '', '');
 
       expect(isErr(result)).toBe(true);
       if (isErr(result)) {

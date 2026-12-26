@@ -18,6 +18,7 @@ import type {
   MatrixCorpusTestConfirmationResolveResult,
   TestConfirmationRepository,
 } from '../../domain/matrixCorpus/ports/testConfirmationRepository.js';
+import { stableJson } from '../../domain/stableJson.js';
 
 export const INTEX_AGENT_TEST_CONFIRMATIONS_COLLECTION =
   'intex_agent_matrix_corpus_test_confirmations';
@@ -632,20 +633,6 @@ function isRfc3339(value: unknown): value is string {
   return typeof value === 'string' && Number.isFinite(Date.parse(value));
 }
 
-function stableJson(value: unknown): string {
-  return JSON.stringify(sortValue(value));
-}
-
 function sha256(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex');
-}
-
-function sortValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sortValue);
-  if (value === null || typeof value !== 'object') return value;
-  return Object.fromEntries(
-    Object.entries(value)
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([key, nested]) => [key, sortValue(nested)])
-  );
 }

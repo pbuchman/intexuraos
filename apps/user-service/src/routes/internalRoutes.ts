@@ -18,6 +18,7 @@ import {
   normalizeLlmModelPreferenceForRead,
 } from '@intexuraos/llm-contract';
 import { getServices } from '../services.js';
+import { intexAgentProjectionConsistencySchema } from './intexAgentProjectionSchema.js';
 import type { LlmPreferences, LlmProvider } from '../domain/settings/index.js';
 import { getValidAccessToken, OAuthProviders } from '../domain/oauth/index.js';
 
@@ -43,31 +44,6 @@ function normalizeLegacyLlmPreferences(
     normalized.fallbackModel = normalizeLlmModelPreferenceForRead(normalized.fallbackModel);
   }
   return normalized;
-}
-
-function intexAgentProjectionConsistencySchema(): Readonly<Record<string, unknown>> {
-  return {
-    oneOf: [
-      {
-        type: 'object',
-        properties: {
-          explicitModel: { const: null },
-          effectiveModel: { const: DEFAULT_INTEX_AGENT_MODEL },
-          source: { const: 'default_absent' },
-        },
-        required: ['explicitModel', 'effectiveModel', 'source'],
-      },
-      ...INTEX_AGENT_MODEL_OPTIONS.map(({ id }) => ({
-        type: 'object',
-        properties: {
-          explicitModel: { const: id },
-          effectiveModel: { const: id },
-          source: { const: 'explicit' },
-        },
-        required: ['explicitModel', 'effectiveModel', 'source'],
-      })),
-    ],
-  };
 }
 
 export const internalRoutes: FastifyPluginCallback = (fastify, _opts, done) => {

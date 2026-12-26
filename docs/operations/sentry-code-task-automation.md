@@ -67,6 +67,8 @@ The orchestrator / worker runtime requires:
 | Variable | Purpose |
 | --- | --- |
 | `INTEXURAOS_ERROR_HUB_HOST` | Private SentryBox `.ts.net:8443` host, injected into workers as `ERROR_HUB_HOST`. |
+| `INTEXURAOS_ERROR_HUB_CONNECT_ADDRESS` | Home Dev worker bridge gateway. The orchestrator uses it only to map the configured Error Hub DNS hostname in new containers. |
+| `INTEXURAOS_ERROR_HUB_TOKEN_FILE` | Protected raw worker token file for authenticated SentryBox. Only Sentry jobs for the configured HTTPS host get the read-only mount. |
 | `LINEAR_API_KEY` | Existing Linear MCP credential used by the worker for the linked Linear issue. |
 
 Home PROD receives and authenticates the webhook, so it loads
@@ -76,10 +78,12 @@ Home PROD receives and authenticates the webhook, so it loads
 
 The home-dev orchestrator systemd environment sets
 `INTEXURAOS_ERROR_HUB_HOST`. The worker image exposes only the `error_hub` MCP
-for issue evidence. Its fixed bearer value is syntactic only; private network
-reachability is the access boundary. Neither the orchestrator nor an isolated
-worker requires or receives `INTEXURAOS_SENTRY_AUTH_TOKEN` or
-`SENTRY_AUTH_TOKEN`.
+for issue evidence. The bridge relay preserves the private HTTPS origin and TLS
+certificate verification. The worker launcher checks for anonymous HTTP 401
+before passing the bearer to the pinned MCP child. Readiness uses a separate
+probe identity. See [credential setup and acceptance](../setup/11-claude-code-mcp-setup.md#worker-credentials).
+Keep the webhook signing secret, worker token, readiness header and operator
+session separate.
 
 ## Automation User And Worker Selection
 

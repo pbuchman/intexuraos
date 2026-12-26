@@ -1,5 +1,3 @@
-export type TelemetryExpectation = 'required' | 'optional';
-
 /**
  * Simplified verdict view used by the outcome policy.
  *
@@ -20,7 +18,6 @@ export interface OutcomeVerdictView {
 
 export interface CompletionOutcomeInput {
   verdict: OutcomeVerdictView;
-  tier: TelemetryExpectation;
   /** Worker Docker exit code if known. undefined → no exit info. */
   exitCode: number | undefined; // @allow-undefined-type -- positional discriminator for the policy function; undefined is a meaningful value distinct from an absent field
   /** Current attempt (1-indexed). Defaults to 1 for decision-only tests. */
@@ -44,7 +41,7 @@ function findFatalExitField(missingFields: readonly string[]): string | undefine
 }
 
 /**
- * Pure policy function. Given a verdict, worker tier, and exit code, decides what the
+ * Pure policy function. Given a verdict and exit code, decides what the
  * dispatcher should do next. No side effects — the dispatcher reads the outcome and
  * performs the effect (retry / finalize / log).
  *
@@ -54,10 +51,6 @@ function findFatalExitField(missingFields: readonly string[]): string | undefine
  * a parsed verdict.
  */
 export function decideCompletionOutcome(input: CompletionOutcomeInput): CompletionOutcome {
-  // [INT-1470] tier is no longer read in the policy (tier-aware accept was
-  // unified — both tier=optional and tier=required accept telemetry-only
-  // misses). The parameter is preserved in the input shape for caller compat
-  // and potential future tier-specific policy additions.
   const { verdict, exitCode } = input;
   const attempt = input.attempt ?? 1;
   const maxAttempts = input.maxAttempts ?? 3;
@@ -75,8 +68,6 @@ export function decideCompletionOutcome(input: CompletionOutcomeInput): Completi
   }
 
   // 3. Telemetry-only miss (deliverable OK, memory fields empty) → accept with flag.
-  //    Applies to both tier=optional (always accepted) and tier=required
-  //    ([INT-1470]: previously retried 3× then failed; now accepts per "skip > fail").
   const blockingMissing = verdict.missingFields;
   const telemetryMissing = verdict.telemetryMissingFields;
   const onlyTelemetry =
@@ -90,7 +81,7 @@ export function decideCompletionOutcome(input: CompletionOutcomeInput): Completi
     return { kind: 'accept', telemetryAccepted: false };
   }
 
-  // 6. Anything missing (blocking, telemetry, or both) — retry or fail based on attempts.
+  // 5. Anything missing (blocking, telemetry, or both) — retry or fail based on attempts.
   const allMissing = [...blockingMissing, ...telemetryMissing];
   if (allMissing.length > 0) {
     if (attempt < maxAttempts) {
@@ -99,7 +90,7 @@ export function decideCompletionOutcome(input: CompletionOutcomeInput): Completi
     return { kind: 'fail', missingFields: allMissing };
   }
 
-  // 7. Fallback: passed is false but no missing fields and no agentData (shouldn't happen
+  // 6. Fallback: passed is false but no missing fields and no agentData (shouldn't happen
   //    with a correct verifier; treat as a generic fail).
   return { kind: 'fail', missingFields: [] };
 }

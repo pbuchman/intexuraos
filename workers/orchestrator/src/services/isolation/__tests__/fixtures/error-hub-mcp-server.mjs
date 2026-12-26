@@ -1,9 +1,14 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 
 const eventId = process.env['FIXTURE_EVENT_ID'];
 const host = process.env['FIXTURE_HOST'];
 if (eventId === undefined || host === undefined) process.exit(2);
+
+const workerBearer = 'Bearer ' + readFileSync('/fixture/tls/worker-mcp.token', 'utf8').trimEnd();
+const probeBearer = readFileSync('/fixture/tls/probe-worker.header', 'utf8')
+  .slice('Authorization: '.length)
+  .trimEnd();
 
 const organization = 'intexuraos';
 const issueId = '42';
@@ -80,13 +85,30 @@ const server = createServer(
       JSON.stringify({
         address: request.socket.remoteAddress,
         family: request.socket.remoteFamily,
+        uid: process.getuid(),
+        gid: process.getgid(),
       })
     );
     if (request.method === 'GET' && request.url === '/health') {
       sendJson(response, 200, { ok: true });
       return;
     }
-    if (request.method !== 'GET' || request.headers.authorization !== 'Bearer tailnet-only') {
+    const legacy = existsSync('/fixture/tls/legacy');
+    const auth = request.headers.authorization;
+    if (legacy && auth !== undefined && auth !== 'Bearer tailnet-only') {
+      writeFileSync('/tmp/unexpected-credential', '1');
+    }
+    if (request.method === 'GET' && request.url === '/health/ready') {
+      if (legacy) {
+        sendJson(response, 200, { status: 'ready' });
+        return;
+      }
+      if (request.headers.authorization === undefined) sendJson(response, 401, {});
+      else if (request.headers.authorization !== probeBearer) sendJson(response, 403, {});
+      else sendJson(response, 200, { role: 'worker', status: 'ready' });
+      return;
+    }
+    if (request.method !== 'GET' || auth !== (legacy ? 'Bearer tailnet-only' : workerBearer)) {
       sendJson(response, 401, { detail: 'Unauthorized' });
       return;
     }
@@ -112,7 +134,10 @@ const server = createServer(
       });
       return;
     }
-    if (path === `/api/0/organizations/${organization}/issues/${shortId}/events/latest/`) {
+    if (
+      path === `/api/0/organizations/${organization}/issues/${shortId}/events/latest/` ||
+      path === `/api/0/organizations/${organization}/issues/${shortId}/events/${eventId}/`
+    ) {
       sendJson(response, 200, eventPayload());
       return;
     }

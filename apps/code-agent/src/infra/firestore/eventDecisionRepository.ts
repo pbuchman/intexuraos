@@ -14,6 +14,7 @@ import type {
   EventDecisionRepositoryError,
 } from '../../domain/repositories/eventDecisionRepository.js';
 import { getFirestore } from '@intexuraos/infra-firestore';
+import { toDate } from './toDate.js';
 
 const COLLECTION_NAME = 'event_decisions';
 const RETRYABLE_FIRESTORE_ERROR_CODES = new Set<unknown>([
@@ -30,17 +31,6 @@ function isRetryableFirestoreError(error: unknown): boolean {
     'code' in error &&
     RETRYABLE_FIRESTORE_ERROR_CODES.has(error.code)
   );
-}
-
-function toDate(value: unknown): Date {
-  if (value instanceof Date) {
-    return value;
-  }
-  if (value !== null && typeof value === 'object' && 'toDate' in value) {
-    const timestamp = value as { toDate: () => Date };
-    return timestamp.toDate();
-  }
-  return new Date(String(value));
 }
 
 export function createFirestoreEventDecisionRepository(deps: {

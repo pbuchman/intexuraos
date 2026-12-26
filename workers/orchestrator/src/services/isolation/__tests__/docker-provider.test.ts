@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { Mock } from 'vitest';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { SKIP_SENTRY_KEY } from '@intexuraos/infra-sentry';
 import { DockerProvider, type DockerProviderConfig } from '../docker-provider.js';
@@ -41,6 +43,19 @@ interface MockDockerResult {
   resolveContainerWait: (value: { StatusCode: number }) => void;
 }
 
+function createMockContainerExec(): { start: Mock; inspect: Mock } {
+  const stream = createMockExecStream();
+  const start = vi.fn().mockImplementation(async () => {
+    setTimeout(() => {
+      stream.emit('data', Buffer.from('attempt logs'));
+      stream.emit('end');
+    }, 0);
+    return stream;
+  });
+  const inspect = vi.fn().mockResolvedValue({ ExitCode: 0 });
+  return { start, inspect };
+}
+
 function createMockDocker(): MockDockerResult {
   let resolveContainerWait: (value: { StatusCode: number }) => void;
   const containerWaitPromise = new Promise<{ StatusCode: number }>((resolve) => {
@@ -70,18 +85,7 @@ function createMockDocker(): MockDockerResult {
         limit: 1024 * 1024 * 1024 * 8,
       },
     }),
-    exec: vi.fn().mockImplementation(async () => {
-      const stream = createMockExecStream();
-      const start = vi.fn().mockImplementation(async () => {
-        setTimeout(() => {
-          stream.emit('data', Buffer.from('attempt logs'));
-          stream.emit('end');
-        }, 0);
-        return stream;
-      });
-      const inspect = vi.fn().mockResolvedValue({ ExitCode: 0 });
-      return { start, inspect };
-    }),
+    exec: vi.fn().mockImplementation(createMockContainerExec),
     kill: vi.fn().mockResolvedValue(undefined),
   };
 
@@ -231,6 +235,40 @@ describe('DockerProvider', () => {
   });
 
   describe('createWorker', () => {
+    it('resolves creation after the managed attempt starts, before it finishes', async () => {
+      const stream = createMockExecStream();
+      let allowStart!: () => void;
+      const startGate = new Promise<void>((resolve) => {
+        allowStart = resolve;
+      });
+      const start = vi.fn(async () => {
+        await startGate;
+        return stream;
+      });
+      mocks.mockContainer.exec.mockImplementation(async (options: { Cmd: string[] }) => {
+        if (options.Cmd[1] === 'run-attempt')
+          return { start, inspect: vi.fn().mockResolvedValue({ ExitCode: 0 }) };
+        return createMockContainerExec();
+      });
+      let ready = false;
+      const onComplete = vi.fn();
+      const created = provider.createWorker(createTestConfig({ onComplete })).then((handle) => {
+        ready = true;
+        return handle;
+      });
+      await vi.waitFor(() => {
+        expect(start).toHaveBeenCalledOnce();
+      });
+      expect(ready).toBe(false);
+      allowStart();
+      await created;
+      expect(onComplete).not.toHaveBeenCalled();
+      stream.emit('end');
+      await vi.waitFor(() => {
+        expect(onComplete).toHaveBeenCalledWith(0);
+      });
+    });
+
     it('starts container with correct config', async () => {
       const config = createTestConfig();
       const handle = await provider.createWorker(config);
@@ -240,8 +278,66 @@ describe('DockerProvider', () => {
       expect(handle.status).toBe('running');
       expect(handle.startedAt).toBeInstanceOf(Date);
       expect(mocks.mockDocker.createContainer).toHaveBeenCalled();
+      expect(mocks.mockDocker.createContainer.mock.calls[0]?.[0].HostConfig).not.toHaveProperty(
+        'ExtraHosts'
+      );
       expect(mocks.mockContainer.start).toHaveBeenCalled();
     });
+
+    it('maps only the Error Hub DNS hostname to the configured bridge relay', async () => {
+      provider = new TestableDockerProvider(
+        { errorHubConnectAddress: 'fd00:172:28::1' },
+        mockLogger,
+        mocks.mockDocker
+      );
+
+      await provider.createWorker(createTestConfig());
+
+      const options = mocks.mockDocker.createContainer.mock.calls[0]?.[0];
+      expect(options?.HostConfig.ExtraHosts).toEqual(['home-dev.example.ts.net:fd00:172:28::1']);
+      expect(options?.Env).toContain('ERROR_HUB_HOST=home-dev.example.ts.net:8443');
+      expect(options?.Env).not.toContainEqual(expect.stringMatching(/CONNECT_ADDRESS/u));
+    });
+
+    it.each([true, false])(
+      'mounts only a read-only token when Error Hub is required (%s)',
+      async (requiresErrorHub) => {
+        const directory = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'worker-token-')));
+        const token = join(directory, 'worker.token');
+        fs.writeFileSync(token, 'A'.repeat(43) + '\n', { mode: 0o600 });
+        try {
+          provider = new TestableDockerProvider(
+            { errorHubTokenFile: token },
+            mockLogger,
+            mocks.mockDocker
+          );
+          await provider.createWorker(createTestConfig({ requiresErrorHub }));
+          const options = mocks.mockDocker.createContainer.mock.calls[0]?.[0];
+          if (requiresErrorHub) {
+            expect(options?.HostConfig.Mounts).toEqual([
+              {
+                Type: 'bind',
+                Source: token,
+                Target: '/run/credentials/worker-mcp.token',
+                ReadOnly: true,
+              },
+            ]);
+            expect(options?.Env).toContain(
+              'ERROR_HUB_TOKEN_FILE=/run/credentials/worker-mcp.token'
+            );
+          } else {
+            expect(options?.HostConfig).not.toHaveProperty('Mounts');
+            expect(options?.Env).not.toContainEqual(expect.stringMatching(/ERROR_HUB_TOKEN_FILE/u));
+          }
+          expect(options?.Env).not.toContainEqual(
+            expect.stringMatching(/SENTRY_ACCESS_TOKEN|probe-worker/u)
+          );
+          expect(JSON.stringify(options)).not.toContain('A'.repeat(43));
+        } finally {
+          fs.rmSync(directory, { recursive: true, force: true });
+        }
+      }
+    );
 
     it('fails fast when worker image pull fails', async () => {
       mocks.mockDocker.pull.mockRejectedValueOnce(new Error('registry unavailable'));

@@ -17,6 +17,7 @@ import { createLlmParseError, formatZodErrors, logLlmParseError } from '@intexur
 import { getErrorMessage, type Logger, type Result } from '@intexuraos/common-core';
 import type { LlmError } from '../../domain/research/ports/llmProvider.js';
 import type { ZodSchema } from 'zod';
+import { mapToLlmError } from './mapToLlmError.js';
 
 export interface ValidationResult {
   quality: 0 | 1 | 2;
@@ -340,15 +341,6 @@ export class InputValidationAdapter implements InputValidationProvider {
 
     return null;
   }
-}
-
-function mapToLlmError(error: { code: string; message: string }): LlmError {
-  const validCodes = ['API_ERROR', 'TIMEOUT', 'INVALID_KEY', 'RATE_LIMITED'] as const;
-  const code = validCodes.includes(error.code as (typeof validCodes)[number])
-    ? (error.code as LlmError['code'])
-    : 'API_ERROR';
-
-  return { code, message: error.message };
 }
 
 function parseJsonWithZod<T>(

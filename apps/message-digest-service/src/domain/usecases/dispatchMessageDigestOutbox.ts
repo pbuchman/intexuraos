@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { normalizeTimestamp } from '../normalizeTimestamp.js';
 import type { FrozenMessageDigestPayloadPublisher } from '../ports/messageDigestPublishers.js';
 import type { MessageDigestStore } from '../ports/messageDigestStore.js';
 
@@ -188,9 +189,4 @@ function digest(parts: readonly string[]): string {
   const hash = createHash('sha256');
   for (const part of parts) hash.update(part.length.toString(10)).update(':').update(part);
   return hash.digest('hex');
-}
-
-function normalizeTimestamp(value: string): string | null {
-  const timestamp = Date.parse(value);
-  return Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : null;
 }

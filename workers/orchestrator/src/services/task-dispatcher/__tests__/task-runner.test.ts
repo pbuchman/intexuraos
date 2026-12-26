@@ -13,6 +13,26 @@ describe('TaskRunner', () => {
   });
 
   describe('startWorkerAttempt', () => {
+    it.each([false, true])('rejects a disabled type before starting or resuming (continue=%s)', async (continueSession) => {
+      harness.ctx.isolation.workerTypePolicy = { isEnabled: (): boolean => false, withStart: vi.fn() };
+      const task = makeTask({ runtimeSessionId: 'old-session' });
+      const result = await runner.startWorkerAttempt(task, { prompt: 'probe', continueSession });
+      expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('sonnet') } });
+      expect(harness.pullImage).not.toHaveBeenCalled();
+      expect(harness.createWorker).not.toHaveBeenCalled();
+    });
+
+    it('checks policy again after pulling the image before creating the worker', async () => {
+      const refusal = new Error('sonnet disabled during image pull');
+      const withStart = vi.fn().mockRejectedValue(refusal);
+      harness.ctx.isolation.workerTypePolicy = { isEnabled: (): boolean => true, withStart };
+      const result = await runner.startWorkerAttempt(makeTask(), { prompt: 'probe', continueSession: false });
+      expect(harness.pullImage).toHaveBeenCalledOnce();
+      expect(withStart).toHaveBeenCalledWith('sonnet', expect.any(Function));
+      expect(harness.createWorker).not.toHaveBeenCalled();
+      expect(result).toEqual({ ok: false, error: refusal });
+    });
+
     it('happy path: pulls image, creates container, registers state, returns success', async () => {
       const task = makeTask();
 
@@ -30,6 +50,34 @@ describe('TaskRunner', () => {
       expect(harness.ctx.attemptStartedAt.has('task-1')).toBe(true);
       expect(harness.ctx.lastOutputAt.has('task-1')).toBe(true);
     });
+
+    it.each([
+      ['sentry', 'https://home-dev.example.ts.net:8443', true],
+      ['sentry', 'https://Home-Dev.Example.ts.net:8443', true],
+      ['sentry', 'https://another.example.ts.net:8443', false],
+      ['sentry', 'http://home-dev.example.ts.net:8443', false],
+      ['execution', 'https://home-dev.example.ts.net:8443', false],
+    ] as const)(
+      'limits worker credentials to matching Sentry tasks (%s, %s)',
+      async (agentType, origin, expected) => {
+        const task = makeTask({
+          agentType,
+          sentryIssue: {
+            organizationSlug: 'intexuraos',
+            projectSlug: 'intexuraos-backend',
+            issueId: '42',
+            issueUrl: `${origin}/organizations/intexuraos/issues/42/`,
+            title: 'Controlled fault',
+            action: 'created',
+            receivedAt: '2026-06-28T12:00:00.000Z',
+          },
+        });
+        await runner.startWorkerAttempt(task, { prompt: 'probe', continueSession: false });
+        expect(harness.createWorker).toHaveBeenCalledWith(
+          expect.objectContaining({ requiresErrorHub: expected })
+        );
+      }
+    );
 
     it('stops activity timeout when worker attempt completes', async () => {
       const task = makeTask();

@@ -261,10 +261,6 @@ describe('Research Export Routes - Authenticated', () => {
           return err({ code: 'INTERNAL_ERROR', message: 'Database connection failed' });
         }
 
-        async saveResearchPageId(): Promise<Result<never, ResearchExportSettingsError>> {
-          return err({ code: 'INTERNAL_ERROR', message: 'Not implemented' });
-        }
-
         async saveResearchSettings(): Promise<Result<never, ResearchExportSettingsError>> {
           return err({ code: 'INTERNAL_ERROR', message: 'Not implemented' });
         }
@@ -646,10 +642,6 @@ describe('Research Export Routes - Authenticated', () => {
 
         async getResearchSettings(): Promise<Result<null, ResearchExportSettingsError>> {
           return ok(null);
-        }
-
-        async saveResearchPageId(): Promise<Result<never, ResearchExportSettingsError>> {
-          return err({ code: 'INTERNAL_ERROR', message: 'Failed to save to database' });
         }
 
         async saveResearchSettings(): Promise<Result<never, ResearchExportSettingsError>> {
