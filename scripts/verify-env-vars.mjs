@@ -15,6 +15,7 @@
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join, resolve, relative, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findTsFiles } from './lib/find-ts-files.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const appsDir = join(repoRoot, 'apps');
@@ -73,33 +74,6 @@ const COMMON_OPTIONAL_ENV = new Set([
   // Cloud Monitoring metrics (optional — no-op when not set, requires monitoring.metricWriter IAM role)
   'INTEXURAOS_ENABLE_METRICS',
 ]);
-
-/**
- * Find all TypeScript files in a directory recursively.
- */
-function findTsFiles(dir, files = []) {
-  if (!existsSync(dir)) {
-    return files;
-  }
-
-  for (const entry of readdirSync(dir)) {
-    const fullPath = join(dir, entry);
-    const stat = statSync(fullPath);
-
-    if (
-      stat.isDirectory() &&
-      entry !== 'node_modules' &&
-      entry !== 'dist' &&
-      entry !== '__tests__'
-    ) {
-      findTsFiles(fullPath, files);
-    } else if (entry.endsWith('.ts') && !entry.endsWith('.test.ts') && !entry.endsWith('.d.ts')) {
-      files.push(fullPath);
-    }
-  }
-
-  return files;
-}
 
 /**
  * Extract REQUIRED_ENV array from a service's index.ts file.

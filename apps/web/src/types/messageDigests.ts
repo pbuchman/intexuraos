@@ -319,6 +319,12 @@ export function getMessageDigestDeliveryStatusLabel(status: MessageDigestDeliver
   return DELIVERY_STATUS_LABELS[status];
 }
 
+export function isMessageDigestRunTerminal(run: MessageDigestRun): boolean {
+  if (run.generationStatus === 'queued' || run.generationStatus === 'processing') return false;
+  if (run.generationStatus !== 'completed') return true;
+  return run.delivery.status !== 'pending';
+}
+
 export function getMessageDigestSourceTypeLabel(chatType: MessageDigestChatType): string {
   return chatType === 'group' ? 'Group' : 'Direct';
 }

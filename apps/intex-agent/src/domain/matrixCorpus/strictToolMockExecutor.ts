@@ -30,6 +30,7 @@ import {
   evaluateMatrixCorpusToolSelection,
   type MatrixCorpusToolSelectionDecision,
 } from './toolSelectionPolicy.js';
+import { stableJson } from '../stableJson.js';
 
 type PreferenceMutationToolName =
   | 'add_user_preference'
@@ -501,18 +502,4 @@ function isPreferenceMutationTool(
 
 function toRecord(value: object): Record<string, unknown> {
   return value as unknown as Record<string, unknown>;
-}
-
-function stableJson(value: unknown): string {
-  return JSON.stringify(sortValue(value));
-}
-
-function sortValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sortValue);
-  if (value === null || typeof value !== 'object') return value;
-  return Object.fromEntries(
-    Object.entries(value)
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([key, nested]) => [key, sortValue(nested)])
-  );
 }

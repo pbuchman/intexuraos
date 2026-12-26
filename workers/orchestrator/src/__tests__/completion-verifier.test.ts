@@ -372,8 +372,6 @@ describe('verifyCompletion — full-fixture replay (Phase-5 regression guard)', 
       const verdict = verifyCompletion({
         transcript,
         agentType,
-        // Worker type is only used for tier lookup downstream; the parser
-        // itself is worker-agnostic. Pass the fixture's bucket through as-is.
         workerType: workerType as never,
         // No memory context injected — we're exercising the parser, not the
         // telemetry policy. The golden files capture the parser output, which

@@ -137,57 +137,6 @@ export function formatRelative(isoDate: string): string {
 }
 
 /**
- * Format relative time from a nullable ISO date string.
- * Returns 'Never' for null values. Supports future dates.
- */
-export function formatRelativeNullable(isoDate: string | null): string {
-  if (isoDate === null) return 'Never';
-  return formatRelative(isoDate);
-}
-
-/**
- * Format date for HTML <input type="date"> value as "2025-01-15"
- * Use for: Date input fields in forms
- */
-export function formatDateForInput(isoDate: string | null): string {
-  if (isoDate === null) return '';
-  return new Date(isoDate).toISOString().split('T')[0] ?? '';
-}
-
-/**
- * Format month from "2025-01" string as "Jan 2025"
- * Use for: Month labels, cost summaries
- */
-export function formatMonth(yearMonth: string): string {
-  const [year, month] = yearMonth.split('-');
-  if (year === undefined || month === undefined) return yearMonth;
-  const date = new Date(parseInt(year, 10), parseInt(month, 10) - 1);
-  return date.toLocaleDateString('en-US', {
-    month: 'short',
-    year: 'numeric',
-  });
-}
-
-/**
- * Format week range as "Jan 15 - Jan 21, 2025"
- * Use for: Calendar week headers
- */
-export function formatWeekRange(startDate: Date, endDate: Date): string {
-  const startStr = startDate.toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-  });
-  const lastDayOfWeek = new Date(endDate);
-  lastDayOfWeek.setDate(lastDayOfWeek.getDate() - 1);
-  const endStr = lastDayOfWeek.toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  });
-  return `${startStr} - ${endStr}`;
-}
-
-/**
  * Format month and year as "January 2025"
  * Use for: Calendar month headers
  */
@@ -209,20 +158,6 @@ export function formatTime(isoDate: string | undefined, isAllDay: boolean): stri
   return date.toLocaleTimeString('en-US', {
     hour: '2-digit',
     minute: '2-digit',
-  });
-}
-
-/**
- * Format all-day event as "Monday, January 15, 2025"
- * Use for: Calendar preview cards
- */
-export function formatFullDay(isoDate: string): string {
-  const date = new Date(isoDate);
-  return date.toLocaleDateString('en-US', {
-    weekday: 'long',
-    month: 'long',
-    day: 'numeric',
-    year: 'numeric',
   });
 }
 

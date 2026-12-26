@@ -32,6 +32,5 @@ export type {
 
 export type {
   ResearchExportSettingsError,
-  ResearchExportSettings,
   ResearchExportSettingsPort,
 } from './researchExportSettings.js';

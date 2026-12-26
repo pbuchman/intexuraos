@@ -29,9 +29,7 @@ export function ResizeHandle({ position, onResize, onResizeEnd }: ResizeHandlePr
     const handleMouseMove = (e: MouseEvent): void => {
       e.preventDefault();
       const currentPos = position === 'top' ? e.clientY : e.clientX;
-      const delta = position === 'top'
-        ? startPosRef.current - currentPos
-        : startPosRef.current - currentPos;
+      const delta = startPosRef.current - currentPos;
       startPosRef.current = currentPos;
       onResize(delta);
     };
@@ -40,9 +38,7 @@ export function ResizeHandle({ position, onResize, onResizeEnd }: ResizeHandlePr
       const touch = e.touches[0];
       if (touch === undefined) return;
       const currentPos = position === 'top' ? touch.clientY : touch.clientX;
-      const delta = position === 'top'
-        ? startPosRef.current - currentPos
-        : startPosRef.current - currentPos;
+      const delta = startPosRef.current - currentPos;
       startPosRef.current = currentPos;
       onResize(delta);
     };

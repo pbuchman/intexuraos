@@ -17,6 +17,7 @@ import {
 } from '@intexuraos/llm-contract';
 import type { EncryptedValue } from '../infra/encryption.js';
 import { getServices } from '../services.js';
+import { intexAgentProjectionConsistencySchema } from './intexAgentProjectionSchema.js';
 import { type LlmTestResult, maskApiKey } from '../domain/settings/index.js';
 import { formatLlmError } from '../domain/settings/formatLlmError.js';
 
@@ -46,31 +47,6 @@ const INTEG_AGENT_SELECTOR_OPTIONS_SCHEMA = {
     },
   ],
 } as const;
-
-function intexAgentProjectionConsistencySchema(): Readonly<Record<string, unknown>> {
-  return {
-    oneOf: [
-      {
-        type: 'object',
-        properties: {
-          explicitModel: { const: null },
-          effectiveModel: { const: DEFAULT_INTEX_AGENT_MODEL },
-          source: { const: 'default_absent' },
-        },
-        required: ['explicitModel', 'effectiveModel', 'source'],
-      },
-      ...INTEX_AGENT_MODEL_OPTIONS.map(({ id }) => ({
-        type: 'object',
-        properties: {
-          explicitModel: { const: id },
-          effectiveModel: { const: id },
-          source: { const: 'explicit' },
-        },
-        required: ['explicitModel', 'effectiveModel', 'source'],
-      })),
-    ],
-  };
-}
 
 export const llmKeysRoutes: FastifyPluginCallback = (fastify, _opts, done) => {
   // GET /users/:uid/settings/llm-keys

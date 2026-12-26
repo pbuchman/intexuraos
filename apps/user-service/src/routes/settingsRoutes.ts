@@ -13,6 +13,7 @@ import {
   isIntexAgentModel,
 } from '@intexuraos/llm-contract';
 import { getServices } from '../services.js';
+import { intexAgentProjectionConsistencySchema } from './intexAgentProjectionSchema.js';
 import { getUserSettings, isTranscriptionProvider, isValidTimezone, type GetUserSettingsErrorCode } from '../domain/settings/index.js';
 
 /**
@@ -121,31 +122,6 @@ function selectorResponse(
 }
 
 const INTEG_AGENT_MODEL_IDS = INTEX_AGENT_MODEL_OPTIONS.map(({ id }) => id);
-
-function intexAgentProjectionConsistencySchema(): Readonly<Record<string, unknown>> {
-  return {
-    oneOf: [
-      {
-        type: 'object',
-        properties: {
-          explicitModel: { const: null },
-          effectiveModel: { const: DEFAULT_INTEX_AGENT_MODEL },
-          source: { const: 'default_absent' },
-        },
-        required: ['explicitModel', 'effectiveModel', 'source'],
-      },
-      ...INTEX_AGENT_MODEL_OPTIONS.map(({ id }) => ({
-        type: 'object',
-        properties: {
-          explicitModel: { const: id },
-          effectiveModel: { const: id },
-          source: { const: 'explicit' },
-        },
-        required: ['explicitModel', 'effectiveModel', 'source'],
-      })),
-    ],
-  };
-}
 
 export const settingsRoutes: FastifyPluginCallback = (fastify, _opts, done) => {
   // GET /users/:uid/settings

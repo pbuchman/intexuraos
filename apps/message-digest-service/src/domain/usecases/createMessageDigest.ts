@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { normalizeTimestamp } from '../normalizeTimestamp.js';
 import type {
   MessageDigestDefinition,
   MessageDigestSchedule,
@@ -96,7 +97,7 @@ export async function createMessageDigest(
     definitionId,
     userId: normalized.userId,
     name: normalized.name,
-    nameSortKey: normalizeSearchValue(normalized.name),
+    nameSortKey: normalizeMessageDigestSearchValue(normalized.name),
     status: active ? 'active' : 'paused',
     listStatus: ready ? normalized.status : 'needs_attention',
     attentionCode: ready ? null : 'DELIVERY_SETUP_REQUIRED',
@@ -192,16 +193,7 @@ function isCreateStatus(value: unknown): value is CreateMessageDigestInput['stat
   return value === 'active' || value === 'paused';
 }
 
-function normalizeTimestamp(value: string): string | null {
-  const timestamp = Date.parse(value);
-  return Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : null;
-}
-
 export function normalizeMessageDigestSearchValue(value: string): string {
-  return normalizeSearchValue(value);
-}
-
-function normalizeSearchValue(value: string): string {
   return value.trim().normalize('NFKC').toLocaleLowerCase('pl-PL');
 }
 
