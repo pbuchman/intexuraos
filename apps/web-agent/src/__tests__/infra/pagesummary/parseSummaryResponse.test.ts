@@ -1,8 +1,12 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseSummaryResponse } from '../../../infra/pagesummary/parseSummaryResponse.js';
 
 describe('parseSummaryResponse', () => {
   const logger = { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
 
   describe('valid summaries', () => {
     it('returns parsed summary for plain text', () => {

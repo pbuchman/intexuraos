@@ -6424,15 +6424,8 @@ describe('TaskDispatcher', () => {
       transcriptTooLong: false,
     };
 
-    it('prepareComplianceValidationInput returns correct input shape', async () => {
-      const mockValidator: AgentComplianceValidator = {
-        validate: vi.fn().mockResolvedValue(mockComplianceResult),
-      };
-
-      mockExtractPrNumber.mockReturnValue(123);
-      mockReadSessionTranscript.mockResolvedValue([mockTranscriptEntry]);
-
-      const complianceDispatcher = new TaskDispatcher(
+    function createComplianceDispatcher(mockValidator: AgentComplianceValidator): TaskDispatcher {
+      return new TaskDispatcher(
         mockConfig,
         statePersistence,
         mockWorktreeManager,
@@ -6446,6 +6439,59 @@ describe('TaskDispatcher', () => {
         undefined,
         mockValidator
       );
+    }
+
+    it.each([
+      { telemetry: 'incomplete', missing: ['memory_acknowledgment'], validations: 0 },
+      { telemetry: 'complete', missing: [], validations: 1 },
+    ])(
+      'runs $validations compliance checks for execution with $telemetry telemetry',
+      async ({ missing, validations }) => {
+        vi.useFakeTimers();
+        try {
+          const validate = vi.fn().mockResolvedValue(mockComplianceResult);
+          const complianceDispatcher = createComplianceDispatcher({ validate });
+          mockExtractPrNumber.mockReturnValue(123);
+          mockReadSessionTranscript.mockResolvedValue([mockTranscriptEntry]);
+          singleAttemptCompletionControl.verifier.verify.mockResolvedValueOnce({
+            ...executionVerification,
+            telemetryMissing: missing,
+          });
+          vi.mocked(mockIsolationProvider.getWorkerLogs).mockResolvedValueOnce(
+            executionFinalAssistantLog()
+          );
+          await complianceDispatcher.submitTask({
+            taskId: mockTask.taskId,
+            workerType: 'auto',
+            agentType: 'execution',
+            prompt: 'Code task',
+            webhookUrl: mockTask.webhookUrl,
+            webhookSecret: mockTask.webhookSecret,
+            linearIssueLabels: ['code-task'],
+            hasChildren: false,
+          });
+          await vi.advanceTimersByTimeAsync(0);
+          vi.mocked(mockIsolationProvider.isWorkerRunning).mockResolvedValue(false);
+          await vi.advanceTimersByTimeAsync(30_000);
+          await Promise.all(complianceDispatcher.getInFlightPromises());
+
+          expect((await complianceDispatcher.getTask(mockTask.taskId))?.status).toBe('completed');
+          expect(validate).toHaveBeenCalledTimes(validations);
+        } finally {
+          vi.useRealTimers();
+        }
+      }
+    );
+
+    it('prepareComplianceValidationInput returns correct input shape', async () => {
+      const mockValidator: AgentComplianceValidator = {
+        validate: vi.fn().mockResolvedValue(mockComplianceResult),
+      };
+
+      mockExtractPrNumber.mockReturnValue(123);
+      mockReadSessionTranscript.mockResolvedValue([mockTranscriptEntry]);
+
+      const complianceDispatcher = createComplianceDispatcher(mockValidator);
 
       const internal = complianceDispatcher as unknown as {
         prepareComplianceValidationInput: PrepareComplianceValidationInput;

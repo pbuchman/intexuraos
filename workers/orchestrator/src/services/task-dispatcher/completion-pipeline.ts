@@ -684,7 +684,6 @@ export class CompletionPipeline {
       );
 
       // Incomplete execution telemetry can produce false compliance failures.
-      /* v8 ignore start -- source-map: void fire-and-forget compliance validation branches misattributed by v8; detached promise created by void expression not tracked by coverage instrumentation @preserve */
       let complianceInput: ComplianceValidationInput | undefined;
       if (
         !outcome.telemetryAccepted &&
@@ -728,7 +727,6 @@ export class CompletionPipeline {
           })()
         );
       }
-      /* v8 ignore stop @preserve */
       return;
     }
 
