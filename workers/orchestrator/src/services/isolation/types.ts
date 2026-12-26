@@ -31,13 +31,6 @@ export interface WorkerTypeConfig {
   model?: string;
   effort?: 'low' | 'medium' | 'high' | 'max' | 'xhigh';
   disableExperimentalBetas?: boolean;
-  /**
-   * Whether this worker tier is expected to emit the full memory-acknowledgment
-   * telemetry block. 'required' → missing telemetry triggers retry / terminal-fail
-   * (Opus/Sonnet-grade). 'optional' → missing telemetry is logged as a warning
-   * but does not block task completion (weaker / cheaper models).
-   */
-  telemetryExpectation: 'required' | 'optional';
 }
 
 export const WORKER_TYPES: Record<WorkerType, WorkerTypeConfig> = {
@@ -45,7 +38,6 @@ export const WORKER_TYPES: Record<WorkerType, WorkerTypeConfig> = {
     runtime: CODE_TASK_WORKER_CAPABILITIES.auto.cliRuntime,
     apiBaseUrl: 'https://api.anthropic.com',
     apiKeyEnvVar: 'ANTHROPIC_API_KEY',
-    telemetryExpectation: 'required',
   },
   opus: {
     runtime: CODE_TASK_WORKER_CAPABILITIES.opus.cliRuntime,
@@ -53,25 +45,21 @@ export const WORKER_TYPES: Record<WorkerType, WorkerTypeConfig> = {
     apiKeyEnvVar: 'ANTHROPIC_API_KEY',
     model: 'opus',
     effort: 'high',
-    telemetryExpectation: 'required',
   },
   sonnet: {
     runtime: CODE_TASK_WORKER_CAPABILITIES.sonnet.cliRuntime,
     apiBaseUrl: 'https://api.anthropic.com',
     apiKeyEnvVar: 'ANTHROPIC_API_KEY',
     model: 'sonnet',
-    telemetryExpectation: 'required',
   },
   codex: {
     runtime: CODE_TASK_WORKER_CAPABILITIES.codex.cliRuntime,
     apiBaseUrl: 'https://api.openai.com',
-    telemetryExpectation: 'optional',
   },
   'codex-xhigh': {
     runtime: CODE_TASK_WORKER_CAPABILITIES['codex-xhigh'].cliRuntime,
     apiBaseUrl: 'https://api.openai.com',
     effort: 'xhigh',
-    telemetryExpectation: 'optional',
   },
   'openrouter-free': {
     runtime: CODE_TASK_WORKER_CAPABILITIES['openrouter-free'].cliRuntime,
@@ -80,7 +68,6 @@ export const WORKER_TYPES: Record<WorkerType, WorkerTypeConfig> = {
     model: 'google/gemma-4-31b-it:free',
     effort: 'high',
     disableExperimentalBetas: true,
-    telemetryExpectation: 'optional',
   },
 };
 
@@ -101,6 +88,7 @@ export interface WorkerConfig {
   runtimeOverride?: WorkerRuntime;
   runtimeSessionId?: string;
   secrets: WorkerSecrets;
+  requiresErrorHub?: boolean;
   gcpSaKeyPath: string;
   githubAppKeyPath: string;
   resolvedImage?: string;

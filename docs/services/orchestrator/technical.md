@@ -813,6 +813,5 @@ workers/orchestrator/src/
 ├── main.ts
 ├── routes.ts
 ├── start.ts
-├── with-timeout.ts
-└── worktree-cleanup.ts
+└── with-timeout.ts
 ```

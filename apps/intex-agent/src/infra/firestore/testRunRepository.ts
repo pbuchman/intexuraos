@@ -71,6 +71,7 @@ import {
   parseMatrixCorpusTestConfirmationEvidenceDocument,
   type MatrixCorpusTestConfirmationEvidenceIdentity,
 } from './testConfirmationRepository.js';
+import { stableJson } from '../../domain/stableJson.js';
 
 type FirestoreDocumentReference = ReturnType<ReturnType<Firestore['collection']>['doc']>;
 
@@ -1909,23 +1910,9 @@ function cloneRecord(record: IntexAgentTestRunRecordV1): IntexAgentTestRunRecord
   return structuredClone(record);
 }
 
-function stableJson(value: unknown): string {
-  return JSON.stringify(sortValue(value));
-}
-
 function isRfc3339(value: string): boolean {
   return (
     Number.isFinite(Date.parse(value)) &&
     /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(value)
-  );
-}
-
-function sortValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sortValue);
-  if (value === null || typeof value !== 'object') return value;
-  return Object.fromEntries(
-    Object.entries(value)
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([key, nested]) => [key, sortValue(nested)])
   );
 }

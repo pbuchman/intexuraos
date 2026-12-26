@@ -282,6 +282,27 @@ async function updateRetryEntryOrError(
   return ok(undefined);
 }
 
+// The scheduler runs once a minute. Only race the read, never a claim or dispatch.
+const RETRY_LOOKUP_TIMEOUT_MS = 10_000;
+
+async function findOldestWithTimeout(
+  repo: DispatchRetryRepository
+): Promise<Awaited<ReturnType<DispatchRetryRepository['findOldest']>> | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      repo.findOldest(),
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => {
+          resolve(undefined);
+        }, RETRY_LOOKUP_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // In-memory guard for single-instance environments
 let isDrainingRetries = false;
 
@@ -341,7 +362,11 @@ export async function drainRetryQueue(
   isDrainingRetries = true;
   try {
     // Step 1: Find oldest retry entry
-    const findResult = await dispatchRetryRepo.findOldest();
+    const findResult = await findOldestWithTimeout(dispatchRetryRepo);
+    if (findResult === undefined) {
+      logger.error({ timeoutMs: RETRY_LOOKUP_TIMEOUT_MS }, 'Retry queue lookup timed out');
+      return ok({ action: 'failed' });
+    }
     if (!findResult.ok) {
       logger.error({ error: findResult.error }, 'Failed to find oldest retry entry');
       return ok({ action: 'failed' });

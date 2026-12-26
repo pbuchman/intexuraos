@@ -163,7 +163,7 @@ CRITICAL: Output ONLY plain prose text
 export const summaryPrompt: PromptBuilder<SummaryPromptInput, SummaryPromptDeps> = {
   name: 'page-summary-generation',
   description: 'Generates concise prose summaries from web page content',
-  version: '2.0.0',
+  version: '2.0.1',
 
   build(input: SummaryPromptInput, deps?: SummaryPromptDeps): string {
     const wordsPerMinute = deps?.wordsPerMinute ?? 200;
@@ -196,7 +196,7 @@ export const summaryRepairPrompt: PromptBuilder<
 > = {
   name: 'page-summary-repair',
   description: 'Requests LLM to fix invalid summary response format',
-  version: '2.0.0',
+  version: '2.0.1',
 
   build(input: SummaryRepairPromptInput, deps?: SummaryRepairPromptDeps): string {
     const contentMaxLength = deps?.contentMaxLength ?? 5000;
@@ -244,35 +244,3 @@ ${truncatedContent}
 Provide ONLY the corrected summary text:`;
   },
 };
-
-/**
- * Convenience function: builds the initial summary prompt.
- * @deprecated Use `summaryPrompt.build()` directly for better type safety.
- *
- * @param maxSentences - Maximum number of sentences in the summary
- * @param maxReadingMinutes - Maximum reading time in minutes
- * @returns Summary prompt string
- */
-export function buildSummaryPrompt(
-  maxSentences: number,
-  maxReadingMinutes: number
-): string {
-  return summaryPrompt.build({ maxSentences, maxReadingMinutes });
-}
-
-/**
- * Convenience function: builds a prompt to request LLM repair an invalid summary response.
- * @deprecated Use `summaryRepairPrompt.build()` directly for better type safety.
- *
- * @param originalContent - Original page content that was being summarized
- * @param invalidResponse - The invalid response from the LLM
- * @param errorMessage - Error message explaining why the response was invalid
- * @returns Repair prompt string
- */
-export function buildSummaryRepairPrompt(
-  originalContent: string,
-  invalidResponse: string,
-  errorMessage: string
-): string {
-  return summaryRepairPrompt.build({ originalContent, invalidResponse, errorMessage });
-}

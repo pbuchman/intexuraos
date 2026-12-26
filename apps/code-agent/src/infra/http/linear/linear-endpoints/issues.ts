@@ -100,27 +100,27 @@ export function createIssueEndpoints(deps: IssueEndpointsDeps): IssueEndpoints {
           'linear-agent createIssue failed'
         );
         if (result.status === 429) {
-          return err({ code: 'RATE_LIMITED', message: 'Linear API rate limited' });
+          return err({ code: 'RATE_LIMITED', message: 'Linear API rate limited', alreadyReported: true });
         }
         if (result.status >= 500) {
-          return err({ code: 'UNAVAILABLE', message: 'linear-agent unavailable' });
+          return err({ code: 'UNAVAILABLE', message: 'linear-agent unavailable', alreadyReported: true });
         }
-        return err({ code: 'INVALID_REQUEST', message: result.errorText });
+        return err({ code: 'INVALID_REQUEST', message: result.errorText, alreadyReported: true });
       }
 
       if (result.kind === 'invalid-body') {
         logger.error({ body: result.body }, 'Invalid response from linear-agent');
-        return err({ code: 'UNKNOWN', message: 'Invalid response from linear-agent' });
+        return err({ code: 'UNKNOWN', message: 'Invalid response from linear-agent', alreadyReported: true });
       }
 
       if (result.kind === 'timeout') {
         logger.error({ timeoutMs }, 'linear-agent request timed out');
-        return err({ code: 'UNAVAILABLE', message: 'Request timed out' });
+        return err({ code: 'UNAVAILABLE', message: 'Request timed out', alreadyReported: true });
       }
 
       if (result.kind === 'network-error') {
         logger.error({ error: result.error }, 'linear-agent request failed');
-        return err({ code: 'UNKNOWN', message: getErrorMessage(result.error) });
+        return err({ code: 'UNKNOWN', message: getErrorMessage(result.error), alreadyReported: true });
       }
 
       logger.info(
@@ -292,22 +292,22 @@ export function createIssueEndpoints(deps: IssueEndpointsDeps): IssueEndpoints {
           { status: result.status, error: result.errorText },
           'linear-agent generateTitle failed'
         );
-        return err({ code: 'UNAVAILABLE', message: result.errorText });
+        return err({ code: 'UNAVAILABLE', message: result.errorText, alreadyReported: true });
       }
 
       if (result.kind === 'invalid-body') {
         logger.error({ body: result.body }, 'Invalid response from linear-agent');
-        return err({ code: 'UNKNOWN', message: 'Invalid response from linear-agent' });
+        return err({ code: 'UNKNOWN', message: 'Invalid response from linear-agent', alreadyReported: true });
       }
 
       if (result.kind === 'timeout') {
         logger.error({ timeoutMs }, 'linear-agent request timed out');
-        return err({ code: 'UNAVAILABLE', message: 'Request timed out' });
+        return err({ code: 'UNAVAILABLE', message: 'Request timed out', alreadyReported: true });
       }
 
       if (result.kind === 'network-error') {
         logger.error({ error: result.error }, 'linear-agent generateTitle request failed');
-        return err({ code: 'UNKNOWN', message: getErrorMessage(result.error) });
+        return err({ code: 'UNKNOWN', message: getErrorMessage(result.error), alreadyReported: true });
       }
 
       logger.info(

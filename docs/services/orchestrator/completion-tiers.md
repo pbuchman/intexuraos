@@ -1,29 +1,26 @@
-# Orchestrator Completion Verification — Tiered Telemetry
+# Orchestrator completion verification
 
-The orchestrator distinguishes missing deliverable evidence from missing telemetry:
+All worker types follow the same completion policy. An otherwise valid result can complete with missing memory telemetry.
 
-- **Blocking (`missingRequired` in the verifier)**: required deliverables, such as a PR URL for a successful execution. Missing fields cannot be accepted as completed; the dispatcher retries if the attempt budget allows, otherwise it fails.
-- **Telemetry (`telemetryMissing` in the verifier)**: advisory fields such as memory reporting. A parsed result with only telemetry missing can be accepted with `telemetryAccepted: true` in either tier. A nonzero worker exit takes precedence.
+## Completion checks
 
-Worker presets still declare a telemetry expectation in [the worker type definitions](../../../workers/orchestrator/src/services/isolation/types.ts). Both tiers use the same telemetry-only acceptance rule in the current completion policy.
+1. The dispatcher calls `classifyAttempt` before verification. An infrastructure failure goes directly to `finalizeAttemptAsInfraFailure`.
+2. `verifyCompletion` parses the agent's final block. A missing final block or exit code 137 or 139 ends the task without a completion retry. For a parsed block, the verifier separates missing deliverables (`missingRequired`) from missing memory telemetry (`telemetryMissing`).
+3. [`decideCompletionOutcome`](../../../workers/orchestrator/src/services/task-dispatcher/decide-outcome.ts) evaluates the verdict, exit code and remaining attempts. Fatal exit fields and nonzero exit codes take precedence over a successful verdict.
+4. The [completion pipeline](../../../workers/orchestrator/src/services/task-dispatcher/completion-pipeline.ts) applies the decision. An execution or Sentry agent that explicitly reports a failed outcome still fails the task.
 
-## Ordering of completion gates
+## Missing fields
 
-In `handleTaskCompletion` the gates run in this order:
+| Missing information | Outcome |
+| --- | --- |
+| Required deliverables, such as a PR or summary | Retry while attempts remain, then fail. Include any missing telemetry fields in the list of missing fields. |
+| Only memory telemetry, with parsed agent data | Accept with a warning. Record the missing fields in `verificationHistory[n].telemetryMissingFields` and set `telemetryAccepted` to `true`. |
+| No fields missing and verification passed with parsed agent data | Accept with `telemetryAccepted` false in the decision. The history flag may be absent. |
 
-1. **INT-1455 attempt classifier** (`classifyAttempt` in `task-dispatcher/classify-attempt.ts`) — infra-failed attempts short-circuit to `finalizeAttemptAsInfraFailure` and never reach the verifier.
-2. **`verifyCompletion(...)`** — produces a `CompletionVerifierVerdict` with `missingRequired` and `telemetryMissing` already partitioned.
-3. A verifier hard error, including a missing final block or fatal exit, ends the task without a completion retry. Parsed verdicts go to [`decideCompletionOutcome`](../../../workers/orchestrator/src/services/task-dispatcher/decide-outcome.ts), which evaluates the exit code and the evidence against the attempt budget.
-4. **Dispatcher dispatch on `outcome.kind`** — performs side effects (retry worker, finalize task, log).
+See the [policy tests](../../../workers/orchestrator/src/__tests__/services/task-dispatcher/decide-outcome.test.ts) for examples of acceptance, retries and terminal failures.
 
-## Policy helper
+## Compliance and reporting
 
-For parsed verdicts, the decision is a pure function. Its [policy tests](../../../workers/orchestrator/src/__tests__/services/task-dispatcher/decide-outcome.test.ts) cover retries, acceptance, and terminal failures.
+When configured, the dispatcher checks compliance for accepted execution tasks with complete telemetry. It skips that check for execution tasks accepted with incomplete telemetry because missing reporting can produce false failures.
 
-## Compliance validation
-
-Compliance validation is optional and applies to eligible execution results when a validator is configured. A clean accept from either worker tier can reach it. If the task is accepted with missing optional telemetry (`outcome.telemetryAccepted === true`), this audit is skipped. When eligible, the supplementary audit runs after task finalization. See the [completion pipeline](../../../workers/orchestrator/src/services/task-dispatcher/completion-pipeline.ts).
-
-## Observability note
-
-Tasks accepted with missing telemetry may emit empty/missing `execution_memory_ids_used` etc. in their `TaskResult`. Downstream memory-effectiveness scoring may count these the same way as work completed without using any memories.
+An empty `execution_memory_ids_used` in the task result can mean that the worker skipped reporting or rejected all memories. Check the verification history before interpreting memory usage.

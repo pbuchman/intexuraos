@@ -490,14 +490,6 @@ export const taskRoutes: FastifyPluginCallback<CodeRoutesOptions> = (fastify, op
           return await reply.fail('QUEUE_FULL', error.message);
         }
 
-        /* v8 ignore start -- ts-type: queue_timeout is not in EnqueueError code union; codeRoutes.ts handler is defensive only @preserve */
-        if (error.code === 'queue_timeout') {
-          // Note: QUEUE_TIMEOUT is not in ErrorCode union; map to INTERNAL_ERROR.
-          // TODO: Consider adding QUEUE_TIMEOUT to common-core/src/errors.ts if needed.
-          return await reply.fail('INTERNAL_ERROR', error.message);
-        }
-        /* v8 ignore stop @preserve */
-
         return await reply.fail('INTERNAL_ERROR', error.message);
       }
 

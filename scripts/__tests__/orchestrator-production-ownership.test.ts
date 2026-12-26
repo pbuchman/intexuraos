@@ -238,7 +238,7 @@ const expectedConsumers: ExpectedIdentityConsumer[] = [
     usageBindings: [
       {
         usageClass: 'fixed-value-assignment',
-        line: 120,
+        line: 122,
         column: 5,
         nodeKind: 'PropertyAssignment',
         spanSha256: '2ac7296a50a4c4848499894fbcc06b6142a96e14f58a509dbfb79ce070299905',
@@ -294,14 +294,14 @@ const expectedConsumers: ExpectedIdentityConsumer[] = [
     usageBindings: [
       {
         usageClass: 'sentry-trace-default-input',
-        line: 105,
-        column: 55,
+        line: 102,
+        column: 32,
         nodeKind: 'CallExpression',
-        spanSha256: '99719a4eccd09b67b42debb59c766842f35fa4d67d9be7d6bf75a0b220558af2',
+        spanSha256: 'b765a33f50c8e23aad95df81df4907006db5370b2c180501b46d0b644dd2f402',
       },
       {
         usageClass: 'sentry-environment-option',
-        line: 118,
+        line: 115,
         column: 5,
         nodeKind: 'BinaryExpression',
         spanSha256: '7fc6a3dfdc50a7a043fe9f065b56ced056730005d885ac1cb2b323558b336dda',
@@ -333,7 +333,7 @@ const expectedConsumers: ExpectedIdentityConsumer[] = [
     usageBindings: [
       {
         usageClass: 'fixed-value-assignment',
-        line: 121,
+        line: 123,
         column: 5,
         nodeKind: 'PropertyAssignment',
         spanSha256: 'e25764a3b9ad592cec1698313a3c2206d3426d5cfc36ebaf035cbec6b8af06b3',
@@ -349,14 +349,14 @@ const expectedConsumers: ExpectedIdentityConsumer[] = [
     usageBindings: [
       {
         usageClass: 'runtime-environment-read',
-        line: 127,
+        line: 124,
         column: 19,
         nodeKind: 'ElementAccessExpression',
         spanSha256: '93f71303f27535dca746741b283ef3eaba3ef2aeffbb48cabc6a1909bbae299f',
       },
       {
         usageClass: 'sentry-runtime-tag',
-        line: 129,
+        line: 126,
         column: 5,
         nodeKind: 'CallExpression',
         spanSha256: '393c179038de0ff566722c53f27481c69c60284a3ce24bd0e0dfc1f7dc8c100f',
@@ -1803,7 +1803,7 @@ describe('Home Dev orchestrator production ownership', () => {
         expect.objectContaining({
           envName: 'INTEXURAOS_ENVIRONMENT',
           file: 'scripts/generate-orchestrator-env.mjs',
-          line: 20,
+          line: 21,
           column: 3,
           nodeKind: 'StringLiteral',
           reviewedSha256: fileSha256(generatorPath),

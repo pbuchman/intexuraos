@@ -124,8 +124,6 @@ Api-docs-hub registers app-settings-service in its OpenAPI source catalog.
 ## Gotchas
 
 - **Several services still depend on this service's health endpoint.** Removing or decommissioning the service requires updating `ecosystem.config.cjs` `waitForService` entries for user-service, intex-agent, and research-agent.
-- **Empty service container.** `ServiceContainer` is typed as `Record<string, never>` — it holds no adapters. The DI wiring (`getServices`, `setServices`, `resetServices`) exists but is unused.
-- **No test files.** All test files were removed with the pricing migration. The service currently has no test coverage.
 - **Firestore collection still registered.** The `settings` collection is registered in `firestore-collections.json` with `app-settings-service` as owner, but nothing in the service code reads or writes it.
 - **`@intexuraos/llm-contract` still in dependencies.** The `package.json` lists `@intexuraos/llm-contract` as a dependency, but no source file imports it.
 
@@ -140,6 +138,5 @@ apps/app-settings-service/src/
 │   └── firestore/
 │       └── index.ts          # Empty (exports nothing)
 ├── index.ts                  # Entry point, env validation, startup
-├── server.ts                 # Fastify setup, health check, OpenAPI
-└── services.ts               # Empty DI container (Record<string, never>)
+└── server.ts                 # Fastify setup, health check, OpenAPI
 ```

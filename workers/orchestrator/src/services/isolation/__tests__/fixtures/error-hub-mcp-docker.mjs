@@ -24,7 +24,7 @@ if (args[0] === 'run') {
   console.log(`${containerId} ${label.split('=')[1]}`);
 } else if (args[0] === 'rm' || args[2] === 'test') {
   // The disposable container exists and has completed its managed boot.
-} else if (args[2] === 'node') {
+} else if (args[2] === 'sentrybox-mcp.mjs') {
   if (scenario === 'hold-readiness') {
     setTimeout(() => process.exit(1), 2_000);
   } else if (scenario === 'tls-failure') {
@@ -47,13 +47,10 @@ if (args[0] === 'run') {
       disabled_reason: null,
       transport: {
         type: 'stdio',
-        command: 'sh',
-        args: [
-          '-lc',
-          'exec sentry-mcp --access-token tailnet-only --host "$ERROR_HUB_HOST" --disable-skills=seer',
-        ],
+        command: 'sentrybox-mcp.mjs',
+        args: [],
         env: null,
-        env_vars: ['ERROR_HUB_HOST'],
+        env_vars: ['ERROR_HUB_HOST', 'ERROR_HUB_TOKEN_FILE'],
         cwd: null,
       },
     })

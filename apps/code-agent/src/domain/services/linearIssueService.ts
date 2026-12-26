@@ -23,7 +23,7 @@ export interface EnsureIssueResult {
   linearFallback: boolean;
   /** Error message when linearFallback is true */
   linearFallbackError?: string;
-  /** True when the validation owner already reported the fallback failure. */
+  /** True when the underlying failure was already reported. */
   linearFallbackAlreadyReported?: boolean;
   /** Labels from validated issue */
   linearIssueLabels: string[];
@@ -162,7 +162,12 @@ export function createLinearIssueService(deps: LinearIssueServiceDeps): LinearIs
       let issueType: LinearIssueType;
 
       if (!titleResult.ok) {
-        logger.error({ error: titleResult.error }, 'LLM title generation failed, using raw prompt');
+        const failure = titleResult.error;
+        const reported = failure.alreadyReported === true;
+        logger[reported ? 'info' : 'error'](
+          reported ? { code: failure.code } : { error: failure },
+          'LLM title generation failed, using raw prompt'
+        );
         const trimmed = taskPrompt.trim();
         title = trimmed.length > 80
           ? trimmed.slice(0, 77) + '...'
@@ -182,12 +187,18 @@ export function createLinearIssueService(deps: LinearIssueServiceDeps): LinearIs
       });
 
       if (!createResult.ok) {
-        logger.warn({ error: createResult.error }, 'Failed to create Linear issue, using fallback mode');
+        const failure = createResult.error;
+        const reported = failure.alreadyReported === true;
+        logger[reported ? 'info' : 'warn'](
+          reported ? { code: failure.code } : { error: failure },
+          'Failed to create Linear issue, using fallback mode'
+        );
         return {
           linearIssueTitle: title,
           linearIssueType: issueType,
           linearFallback: true,
-          linearFallbackError: createResult.error.message,
+          linearFallbackError: failure.message,
+          ...(reported ? { linearFallbackAlreadyReported: true } : {}),
           linearIssueLabels: [],
           hasChildren: false,
         };

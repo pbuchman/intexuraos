@@ -94,6 +94,17 @@ export const ERROR_HTTP_STATUS: Record<ErrorCode, number> = {
   PLAN_PR_MERGE_FAILED: 422,
 };
 
+/** Last observed synchronization state. Never include a query or a document. */
+export class MonitoringWatchError extends Error {
+  constructor(
+    readonly reason: 'opened' | 'disconnected' | 'stale' | 'filter' | 'reset',
+    readonly frameAgeMs: number,
+    readonly targetCurrent: boolean
+  ) {
+    super('Firestore monitoring watch is not synchronized');
+  }
+}
+
 /**
  * Base error class for IntexuraOS services.
  */

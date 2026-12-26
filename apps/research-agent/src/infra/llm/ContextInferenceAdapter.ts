@@ -26,6 +26,7 @@ import type {
 } from '../../domain/research/ports/contextInference.js';
 import type { Logger } from '@intexuraos/common-core';
 import type { ZodSchema, ZodError } from 'zod';
+import { mapToLlmError } from './mapToLlmError.js';
 
 /**
  * Expected schema for research context response.
@@ -337,15 +338,6 @@ function safeStringify(value: unknown): string {
   } catch {
     return '[Unable to stringify]';
   }
-}
-
-function mapToLlmError(error: { code: string; message: string }): LlmError {
-  const validCodes = ['API_ERROR', 'TIMEOUT', 'INVALID_KEY', 'RATE_LIMITED'] as const;
-  const code = validCodes.includes(error.code as (typeof validCodes)[number])
-    ? (error.code as LlmError['code'])
-    : 'API_ERROR';
-
-  return { code, message: error.message };
 }
 
 /**

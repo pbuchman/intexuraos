@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module';
+import { MonitoringWatchError } from '@intexuraos/common-core';
 import type { Query, QueryDocumentSnapshot } from './firestore.js';
 import {
   observeFirestoreWatch,
@@ -108,7 +109,7 @@ export function createFirestoreSnapshotCache<T>(options: {
   let observedWallTime = Date.now();
   let nativeTransport = false;
   let transportCurrent = false;
-  let transportReady = false;
+  let pendingReason: MonitoringWatchError['reason'] | undefined;
   let lastFrameAt = 0;
   const isFrameStale = (now = Date.now()): boolean => now - lastFrameAt >= 120000;
   let transportObserver: WatchTransportObserver | undefined;
@@ -170,14 +171,14 @@ export function createFirestoreSnapshotCache<T>(options: {
             increment('transportStreamStarts', 1);
             nativeTransport = true;
             transportCurrent = false;
-            transportReady = false;
+            pendingReason = 'opened';
             lastFrameAt = Date.now();
           }
         },
         disconnected: (): void => {
           if (current === generation) {
             transportCurrent = false;
-            transportReady = false;
+            pendingReason = 'disconnected';
           }
         },
         frame: (input): void => {
@@ -185,7 +186,7 @@ export function createFirestoreSnapshotCache<T>(options: {
           const now = Date.now();
           // A late document frame revives transport activity, not the snapshot.
           // Keep the cache unavailable until the SDK's catch-up barrier.
-          if (isFrameStale(now)) transportReady = false;
+          if (isFrameStale(now)) pendingReason = 'stale';
           lastFrameAt = now;
           increment('listenResponseBytes', responseEncoder.encode(input).finish().length);
           const frame = input as {
@@ -199,7 +200,7 @@ export function createFirestoreSnapshotCache<T>(options: {
           if (frame.documentDelete !== undefined) increment('documentDeleteEvents', 1);
           // The SDK may synchronously reset its query after an existence-filter
           // mismatch. Matching filters retain CURRENT and recover at NO_CHANGE.
-          if (frame.filter !== undefined) transportReady = false;
+          if (frame.filter !== undefined) pendingReason = 'filter';
           const document = frame.documentChange?.document;
           if (document !== undefined) {
             increment('documentReads', 1);
@@ -209,7 +210,7 @@ export function createFirestoreSnapshotCache<T>(options: {
           if (target?.targetChangeType === 'CURRENT') transportCurrent = true;
           if (target?.targetChangeType === 'RESET') {
             transportCurrent = false;
-            transportReady = false;
+            pendingReason = 'reset';
           }
           if (
             target?.targetChangeType === 'NO_CHANGE' &&
@@ -217,7 +218,7 @@ export function createFirestoreSnapshotCache<T>(options: {
             (target.targetIds?.length ?? 0) === 0 &&
             transportCurrent
           )
-            transportReady = true;
+            pendingReason = undefined;
         },
       };
       unsubscribe = observeFirestoreWatch(query.firestore, transportObserver, () =>
@@ -297,8 +298,16 @@ export function createFirestoreSnapshotCache<T>(options: {
       observedWallTime = Date.now();
       if (!started) start();
       if (failure !== undefined) throw failure;
-      if (nativeTransport && value !== undefined && (!transportReady || isFrameStale()))
-        throw new Error('Firestore monitoring watch is not synchronized');
+      if (
+        nativeTransport &&
+        value !== undefined &&
+        (pendingReason !== undefined || isFrameStale(observedWallTime))
+      )
+        throw new MonitoringWatchError(
+          pendingReason ?? 'stale',
+          Math.max(0, observedWallTime - lastFrameAt),
+          transportCurrent
+        );
       if (value !== undefined) return value;
       return await new Promise((resolve, rejectWaiter) => {
         waiters.add({ resolve, reject: rejectWaiter });
@@ -315,8 +324,12 @@ export function createFirestoreSnapshotCache<T>(options: {
     diagnostics: () => ({ ...diagnostics }),
     state: () => ({
       active: started && !closed && failure === undefined,
-      ready: value !== undefined && (!nativeTransport || (transportReady && !isFrameStale())),
-      error: failure !== undefined || (nativeTransport && (!transportReady || isFrameStale())),
+      ready:
+        value !== undefined &&
+        (!nativeTransport || (pendingReason === undefined && !isFrameStale())),
+      error:
+        failure !== undefined ||
+        (nativeTransport && (pendingReason !== undefined || isFrameStale())),
     }),
   };
   caches.add(cache);

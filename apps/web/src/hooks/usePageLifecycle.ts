@@ -9,9 +9,8 @@ import {
 /**
  * Page lifecycle hook for PWA resilience on Android HyperOS.
  *
- * - Saves route + scroll position to IndexedDB on visibilitychange (hidden) and freeze
+ * - Saves route + scroll position to IndexedDB when hidden, frozen, or leaving the page
  * - Restores saved state on initial page load
- * - Handles BFCache events (pagehide/pageshow)
  * - Requests persistent storage
  *
  * Call once in App.tsx inside the HashRouter.
@@ -76,33 +75,14 @@ export function usePageLifecycle(): void {
       }
     };
 
-    const handleFreeze = (): void => {
-      handleSave();
-    };
-
-    const handlePageHide = (): void => {
-      // BFCache cleanup — save state before potential eviction
-      handleSave();
-    };
-
-    const handlePageShow = (event: PageTransitionEvent): void => {
-      if (event.persisted) {
-        // Restored from BFCache — existing hooks already refresh data on
-        // visibilitychange (visible). This handler is a future extension
-        // point for re-establishing connections (WebSocket, etc.) if needed.
-      }
-    };
-
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    document.addEventListener('freeze', handleFreeze);
-    window.addEventListener('pagehide', handlePageHide);
-    window.addEventListener('pageshow', handlePageShow);
+    document.addEventListener('freeze', handleSave);
+    window.addEventListener('pagehide', handleSave);
 
     return (): void => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      document.removeEventListener('freeze', handleFreeze);
-      window.removeEventListener('pagehide', handlePageHide);
-      window.removeEventListener('pageshow', handlePageShow);
+      document.removeEventListener('freeze', handleSave);
+      window.removeEventListener('pagehide', handleSave);
     };
   }, []);
 }

@@ -8,7 +8,6 @@ import { getMessageDigestDeliveryStatusLabel } from '@/types/messageDigests';
 
 interface MessageDigestRunStatusProps {
   run: MessageDigestRun;
-  compact?: boolean;
 }
 
 const PROCESSING_STAGE_LABELS: Record<MessageDigestProcessingStage, string> = {
@@ -23,7 +22,6 @@ const PROCESSING_STAGE_LABELS: Record<MessageDigestProcessingStage, string> = {
 
 export function MessageDigestRunStatus({
   run,
-  compact = false,
 }: MessageDigestRunStatusProps): React.JSX.Element {
   const active =
     run.generationStatus === 'queued' ||
@@ -33,7 +31,7 @@ export function MessageDigestRunStatus({
     <div
       role={active ? 'status' : undefined}
       aria-live={active ? 'polite' : undefined}
-      className={`grid min-w-0 gap-3 ${compact ? 'sm:grid-cols-2' : 'sm:grid-cols-2'}`}
+      className="grid min-w-0 gap-3 sm:grid-cols-2"
     >
       <StatusDimension
         label="Generation"

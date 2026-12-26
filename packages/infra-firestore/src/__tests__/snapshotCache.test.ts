@@ -231,7 +231,10 @@ describe('Firestore monitoring snapshots', () => {
     });
     expect(await first).toEqual(['old']);
     stream.emit('data', { filter: { targetId: 1, count: 1 } });
-    await expect(cache.read()).rejects.toThrow('not synchronized');
+    await expect(cache.read()).rejects.toMatchObject({
+      reason: 'filter',
+      message: 'Firestore monitoring watch is not synchronized',
+    });
     // A matching filter does not reset the SDK's current target or send CURRENT.
     stream.emit('data', {
       targetChange: { targetChangeType: 'NO_CHANGE', readTime: { seconds: 3 } },
@@ -280,6 +283,7 @@ describe('Firestore monitoring snapshots', () => {
       expect(streams).toHaveLength(1);
     });
     const stream = streams[0] as PassThrough;
+    vi.useFakeTimers({ toFake: ['Date'] });
     stream.emit('data', {
       documentChange: {
         targetIds: [1],
@@ -311,9 +315,13 @@ describe('Firestore monitoring snapshots', () => {
       readyListeners: 1,
       erroredListeners: 0,
     });
-    vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(Date.now() + 120000);
-    await expect(cache.read()).rejects.toThrow('not synchronized');
+    await expect(cache.read()).rejects.toMatchObject({
+      reason: 'stale',
+      frameAgeMs: 120000,
+      targetCurrent: true,
+      message: 'Firestore monitoring watch is not synchronized',
+    });
     // A native no-change keepalive restores the live stream without a query.
     stream.emit('data', {
       targetChange: { targetChangeType: 'NO_CHANGE', readTime: { seconds: 3 } },
@@ -342,7 +350,10 @@ describe('Firestore monitoring snapshots', () => {
     });
     expect(await cache.read()).toEqual(['first', 'late']);
     stream.emit('data', { targetChange: { targetChangeType: 'RESET' } });
-    await expect(cache.read()).rejects.toThrow('not synchronized');
+    await expect(cache.read()).rejects.toMatchObject({
+      reason: 'reset',
+      message: 'Firestore monitoring watch is not synchronized',
+    });
     stream.emit('data', { targetChange: { targetChangeType: 'CURRENT' } });
     await expect(cache.read()).rejects.toThrow('not synchronized');
     stream.emit('data', {
@@ -354,7 +365,10 @@ describe('Firestore monitoring snapshots', () => {
     });
     expect(await cache.read()).toEqual([]);
     stream.emit('error', Object.assign(new Error('offline'), { code: 14 }));
-    await expect(cache.read()).rejects.toThrow('not synchronized');
+    await expect(cache.read()).rejects.toMatchObject({
+      reason: 'disconnected',
+      message: 'Firestore monitoring watch is not synchronized',
+    });
     vi.useRealTimers();
     await vi.waitFor(
       () => {
@@ -365,7 +379,10 @@ describe('Firestore monitoring snapshots', () => {
     const resumed = streams[1] as PassThrough;
     stream.emit('end'); // A late old-stream end cannot poison the new stream.
     resumed.emit('data', { targetChange: { targetChangeType: 'CURRENT' } });
-    await expect(cache.read()).rejects.toThrow('not synchronized');
+    await expect(cache.read()).rejects.toMatchObject({
+      reason: 'opened',
+      message: 'Firestore monitoring watch is not synchronized',
+    });
     resumed.emit('data', {
       targetChange: { targetChangeType: 'NO_CHANGE', readTime: { seconds: 6 } },
     });

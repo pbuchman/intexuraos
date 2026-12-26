@@ -5,6 +5,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import {
   getErrorHubHostMapping,
+  WORKER_TOKEN_FILE,
+  WORKER_PROBE_FILE,
+  validateErrorHubCredentialFile,
   validateErrorHubConnectAddress,
   validateErrorHubHost,
 } from '../shared/error-hub-routing.mjs';
@@ -19,12 +22,9 @@ const VERIFICATION_TIMEOUT_MS = 65_000;
 const WORKER_READY_TIMEOUT_MS = 30_000;
 const CLEANUP_TIMEOUT_MS = 4_000;
 const PROBE_LABEL = 'com.intexuraos.error-hub-probe';
-const ERROR_HUB_MCP_COMMAND = 'sh';
-const ERROR_HUB_MCP_ARGUMENTS = [
-  '-lc',
-  'exec sentry-mcp --access-token tailnet-only --host "$ERROR_HUB_HOST" --disable-skills=seer',
-];
-const ERROR_HUB_MCP_ENVIRONMENT_VARIABLES = ['ERROR_HUB_HOST'];
+const ERROR_HUB_MCP_COMMAND = 'sentrybox-mcp.mjs';
+const ERROR_HUB_MCP_ARGUMENTS = [];
+const ERROR_HUB_MCP_ENVIRONMENT_VARIABLES = ['ERROR_HUB_HOST', 'ERROR_HUB_TOKEN_FILE'];
 const IMMUTABLE_IMAGE_PATTERN =
   /^(?:sha256:[a-f0-9]{64}|[a-z0-9][a-z0-9._:/-]*@sha256:[a-f0-9]{64})$/u;
 const EVENT_ID_PATTERN = /^[a-f0-9]{32}$/u;
@@ -46,7 +46,19 @@ export function parseVerificationConfiguration(argv, environment) {
   if (!IMMUTABLE_IMAGE_PATTERN.test(image)) {
     throw new TypeError('INTEXURAOS_CODE_WORKER_IMAGE must be an immutable sha256 image reference');
   }
-  const route = { host, image, ...(connectAddress !== undefined && { connectAddress }) };
+  const tokenFile = environment.INTEXURAOS_ERROR_HUB_TOKEN_FILE;
+  const probeHeader = environment.INTEXURAOS_ERROR_HUB_PROBE_HEADER_FILE;
+  const route = {
+    host,
+    image,
+    ...(connectAddress !== undefined && { connectAddress }),
+    ...((tokenFile !== undefined || probeHeader !== undefined) && {
+      credentials: {
+        tokenFile: validateErrorHubCredentialFile(tokenFile),
+        probeHeader: validateErrorHubCredentialFile(probeHeader, true),
+      },
+    }),
+  };
   if (transportOnly) return { ...route, mode: 'transport-only' };
 
   const probe = argv[0] === '--probe';
@@ -92,6 +104,8 @@ export function parseVerificationConfiguration(argv, environment) {
 export function buildDockerArguments(config, containerName) {
   requiredString(containerName, 'container name');
   const mapping = getErrorHubHostMapping(config.host, config.connectAddress);
+  const uid = config.credentials ? process.getuid() : 1001;
+  const gid = config.credentials ? process.getgid() : 1001;
   return [
     'run',
     '--rm',
@@ -104,6 +118,18 @@ export function buildDockerArguments(config, containerName) {
     '--network',
     WORKER_NETWORK,
     ...(mapping === undefined ? [] : ['--add-host', `${mapping.hostname}=${mapping.address}`]),
+    ...(config.credentials
+      ? [
+          '--user',
+          `${uid}:${gid}`,
+          '--mount',
+          `type=bind,src=${config.credentials.tokenFile},dst=${WORKER_TOKEN_FILE},readonly`,
+          '--mount',
+          `type=bind,src=${config.credentials.probeHeader},dst=${WORKER_PROBE_FILE},readonly`,
+          '--env',
+          `ERROR_HUB_TOKEN_FILE=${WORKER_TOKEN_FILE}`,
+        ]
+      : []),
     '--read-only',
     '--cap-drop',
     'ALL',
@@ -116,9 +142,9 @@ export function buildDockerArguments(config, containerName) {
     '--tmpfs',
     '/tmp:size=64m,mode=1777',
     '--tmpfs',
-    '/home/claude:size=64m,mode=1777,uid=1001,gid=1001',
+    `/home/claude:size=64m,mode=1777,uid=${uid},gid=${gid}`,
     '--tmpfs',
-    '/repo:size=16m,mode=0755,uid=1001,gid=1001',
+    `/repo:size=16m,mode=0755,uid=${uid},gid=${gid}`,
     '--env',
     'WORKER_MANAGED_MODE=1',
     '--env',
@@ -240,32 +266,14 @@ class VerificationError extends Error {
   }
 }
 
-// Run inside the worker to exercise its DNS override, CA roots, TLS SNI and
-// hostname verification. Read only the status from the private response.
-const HTTPS_STATUS_SCRIPT = `
-  import { get } from 'node:https';
-  const request = get(process.argv[2], {
-    rejectUnauthorized: true,
-    ...(process.argv[1] === 'compatibility' && {
-      headers: { authorization: 'Bearer tailnet-only' },
-    }),
-  }, (response) => {
-    process.stdout.write(String(response.statusCode));
-    response.destroy();
-  });
-  request.on('error', () => { process.exitCode = 1; });
-`;
-
+// Exercise the worker's DNS, TLS and credential checks. Return only the status.
 async function httpsStatus(containerName, url, signal, compatibility = false) {
   return await runDockerCommand(
     [
       'exec',
       containerName,
-      'node',
-      '--input-type=module',
-      '--eval',
-      HTTPS_STATUS_SCRIPT,
-      compatibility ? 'compatibility' : 'readiness',
+      ERROR_HUB_MCP_COMMAND,
+      compatibility ? '--compatibility' : '--readiness',
       url,
     ],
     signal

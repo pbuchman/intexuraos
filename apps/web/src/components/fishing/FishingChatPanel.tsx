@@ -192,9 +192,7 @@ export function FishingChatPanel({
               const content = (
                 <div
                   data-testid={`fishing-chat-message-${message.id}`}
-                  className={`w-full min-w-0 max-w-full overflow-hidden rounded-2xl border px-4 py-3 text-sm sm:max-w-[90%] ${
-                    isAssistant ? wrapperClass : wrapperClass
-                  } ${message.role === 'user' ? 'ml-auto' : ''}`}
+                  className={`w-full min-w-0 max-w-full overflow-hidden rounded-2xl border px-4 py-3 text-sm sm:max-w-[90%] ${wrapperClass} ${message.role === 'user' ? 'ml-auto' : ''}`}
                 >
                   <div className="mb-2 flex min-w-0 items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
                     <span className="min-w-0 font-semibold uppercase tracking-wide">

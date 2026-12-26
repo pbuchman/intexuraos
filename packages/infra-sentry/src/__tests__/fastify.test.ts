@@ -7,6 +7,9 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { MonitoringWatchError } from '@intexuraos/common-core';
+import pino from 'pino';
+import { createSentryStream } from '../transport.js';
 import { setupSentryErrorHandler } from '../fastify.js';
 import * as Sentry from '@sentry/node';
 import Fastify, { type FastifyInstance, type FastifyError, type FastifyReply } from 'fastify';
@@ -18,7 +21,12 @@ vi.mock('@sentry/node', () => {
   const mockCaptureException = vi.fn();
   return {
     withScope: vi.fn((callback: (scope: unknown) => void) => {
-      callback({ setTag: mockSetTag, setContext: mockSetContext });
+      callback({
+        setTag: mockSetTag,
+        setContext: mockSetContext,
+        setExtras: vi.fn(),
+        setLevel: vi.fn(),
+      });
     }),
     captureException: mockCaptureException,
   };
@@ -65,6 +73,46 @@ describe('setupSentryErrorHandler', () => {
     expect(response.statusCode).toBe(500);
     expect(Sentry.captureException).toHaveBeenCalled();
     expect(Sentry.withScope).toHaveBeenCalled();
+  });
+
+  it('keeps the Pino error log but sends one exception with request context', async () => {
+    const logs: string[] = [];
+    vi.stubEnv('INTEXURAOS_SENTRY_DSN', 'test');
+    const stream = createSentryStream(
+      pino.multistream([
+        {
+          stream: {
+            write(chunk: string): void {
+              logs.push(chunk);
+            },
+          },
+        },
+      ])
+    );
+    vi.unstubAllEnvs();
+    const server = Fastify({ logger: { stream }, disableRequestLogging: true });
+    addMockFailMethod(server);
+    setupSentryErrorHandler(server);
+    const error = new MonitoringWatchError('reset', 42, false);
+    server.get('/internal/monitoring/status', async () => {
+      throw error;
+    });
+    const response = await server.inject({ method: 'GET', url: '/internal/monitoring/status' });
+    await server.close();
+    expect(response.statusCode).toBe(500);
+    expect(logs.join('')).toContain('Unhandled error');
+    expect(Sentry.captureException).toHaveBeenCalledTimes(1);
+    expect(Sentry.captureException).toHaveBeenCalledWith(error);
+    const callback = vi.mocked(Sentry.withScope).mock.calls[0]?.[0] as unknown as (scope: {
+      setTag: ReturnType<typeof vi.fn>;
+      setContext: ReturnType<typeof vi.fn>;
+    }) => void;
+    const setTag = vi.fn();
+    callback({ setTag, setContext: vi.fn() });
+    expect(setTag).toHaveBeenCalledWith('watch.reason', 'reset');
+    expect(setTag).toHaveBeenCalledWith('watch.target_current', 'false');
+    expect(setTag).toHaveBeenCalledWith('watch.frame_age_ms', '42');
+    expect(setTag).toHaveBeenCalledWith('url', '/internal/monitoring/status');
   });
 
   it('uses the normalized route template in Sentry and excludes dynamic ids and query text', async () => {

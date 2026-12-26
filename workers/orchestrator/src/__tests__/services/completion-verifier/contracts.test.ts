@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
   AGENT_CONTRACTS,
-  TIER_BY_WORKER,
   type AgentContract,
 } from '../../../services/completion-verifier/contracts.js';
 import type { CompletionAgentType } from '../../../services/completion-verifier/schemas.js';
@@ -83,24 +82,6 @@ describe('contracts — canonical field table', () => {
         expect(f.required, `${agent}.${f.name} must not be required`).toBe(false);
       }
     }
-  });
-
-  it('tier table covers every known WorkerType', () => {
-    const workerTypes = [
-      'opus',
-      'sonnet',
-      'auto',
-      'codex',
-      'codex-xhigh',
-      'openrouter-free',
-    ] as const;
-    for (const w of workerTypes) {
-      expect(TIER_BY_WORKER[w], `missing tier for ${w}`).toMatch(/^(required|optional)$/);
-    }
-    expect(TIER_BY_WORKER.opus).toBe('required');
-    expect(TIER_BY_WORKER.sonnet).toBe('required');
-    expect(TIER_BY_WORKER.auto).toBe('required');
-    expect(TIER_BY_WORKER['openrouter-free']).toBe('optional');
   });
 
   it('execution contract accepts `execution_memory_*` aliases for dual-read compatibility', () => {

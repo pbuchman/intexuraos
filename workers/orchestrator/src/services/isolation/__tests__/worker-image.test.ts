@@ -95,21 +95,25 @@ describe('code-worker image Codex skill bootstrap', () => {
     expect(entrypoint).toContain('cp -a /opt/codex-home/.codex/. /home/claude/.codex/');
     expect(codexConfig).toContain('[mcp_servers.linear]');
     expect(codexConfig).toContain('bearer_token_env_var = "LINEAR_API_KEY"');
-    expect(codexConfig).toContain('command = "sh"');
+    expect(codexConfig).toContain('command = "sentrybox-mcp.mjs"');
     expect(codexConfig).not.toContain('[mcp_servers.sentry]');
     expect(codexConfig).not.toContain('SENTRY_AUTH_TOKEN');
     expect(codexConfig).toContain('[mcp_servers.error_hub]');
-    expect(codexConfig).toContain(
-      'exec sentry-mcp --access-token tailnet-only --host "$ERROR_HUB_HOST" --disable-skills=seer'
-    );
-    expect(codexConfig).toContain('env_vars = ["ERROR_HUB_HOST"]');
+    expect(codexConfig).toContain('args = []');
+    expect(codexConfig).toContain('env_vars = ["ERROR_HUB_HOST", "ERROR_HUB_TOKEN_FILE"]');
+    expect(codexConfig).not.toContain('SENTRY_ACCESS_TOKEN');
+    expect(codexConfig).not.toContain('--access-token');
+    for (const path of [dockerfilePath, dockerfileTestPath]) {
+      expect(readFileSync(path, 'utf8')).toContain(
+        'sentrybox-mcp.mjs /usr/local/bin/sentrybox-mcp.mjs'
+      );
+    }
     expect(codexConfig).not.toContain('npx @sentry/mcp-server');
     expect(codexConfig).not.toContain('@latest');
   });
 
   it('gives Claude the same direct Error Hub MCP contract as Codex', () => {
-    const expectedCommand =
-      'exec sentry-mcp --access-token tailnet-only --host "$ERROR_HUB_HOST" --disable-skills=seer';
+    const expectedCommand = 'sentrybox-mcp.mjs';
     const claudeConfig = JSON.parse(readFileSync(claudeMcpConfigPath, 'utf8')) as {
       mcpServers: Record<string, { command?: string; args?: string[] }>;
     };
@@ -117,8 +121,8 @@ describe('code-worker image Codex skill bootstrap', () => {
 
     expect(Object.keys(claudeConfig.mcpServers)).toEqual(['linear', 'error_hub']);
     expect(claudeConfig.mcpServers['error_hub']).toEqual({
-      command: 'sh',
-      args: ['-lc', expectedCommand],
+      command: expectedCommand,
+      args: [],
     });
     expect(codexConfig).toContain(expectedCommand);
     expect(readFileSync(dockerfilePath, 'utf8')).toContain('@sentry/mcp-server@0.37.0');

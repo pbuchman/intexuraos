@@ -17,7 +17,11 @@ import type {
   LifecycleProviderConfig,
 } from './worker-entry-types.js';
 import { buildWorkerEnv, resolveForensicsSeccompSecurityOpt } from './worker-env.js';
-import { getErrorHubHostMapping } from '../../../shared/error-hub-routing.mjs';
+import {
+  getErrorHubHostMapping,
+  WORKER_TOKEN_FILE,
+  validateErrorHubCredentialFile,
+} from '../../../shared/error-hub-routing.mjs';
 import { auditLockfile, snapshotLockfile } from './lockfile-guard.js';
 
 export function detectMainGitDir(worktreePath: string): string | null {
@@ -337,6 +341,10 @@ export function buildCreateContainerSpec(
     taskForensicsPath,
   });
 
+  const tokenFile = config.requiresErrorHub === true ? providerConfig.errorHubTokenFile : undefined;
+  if (tokenFile !== undefined) {
+    env.push(`ERROR_HUB_TOKEN_FILE=${WORKER_TOKEN_FILE}`);
+  }
   const spec: Docker.ContainerCreateOptions = {
     Image: resolvedImage,
     name: `code-worker-${taskId}`,
@@ -346,6 +354,9 @@ export function buildCreateContainerSpec(
     Tty: false,
     HostConfig: {
       Binds: binds,
+      ...(tokenFile !== undefined && {
+        Mounts: [{ Type: 'bind', Source: tokenFile, Target: WORKER_TOKEN_FILE, ReadOnly: true }],
+      }),
       NetworkMode: network.getNetworkMode(),
       ...(errorHubHostMapping !== undefined && {
         ExtraHosts: [`${errorHubHostMapping.hostname}:${errorHubHostMapping.address}`],
@@ -571,6 +582,9 @@ export async function createWorkerOrchestration(
     fs.mkdirSync(volume.getPnpmCachePath(), { recursive: true });
     fs.mkdirSync(volume.getCorepackCachePath(), { recursive: true });
 
+    if (config.requiresErrorHub === true && providerConfig.errorHubTokenFile !== undefined) {
+      validateErrorHubCredentialFile(providerConfig.errorHubTokenFile);
+    }
     const { spec } = buildCreateContainerSpec({
       taskId,
       runtime,

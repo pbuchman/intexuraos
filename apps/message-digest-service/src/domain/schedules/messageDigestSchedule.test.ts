@@ -1,13 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  getDailyMessageDigestBoundaryAtOrBefore,
   getManualMessageDigestBoundary,
   getMessageDigestBoundaryAtOrBefore,
   getMessageDigestLocalDateRange,
   getNextMessageDigestBoundary,
-  getNextDailyMessageDigestBoundary,
   previewMessageDigestSchedule,
-  previewDailyMessageDigestSchedule,
   type DailyMessageDigestSchedule,
   type MessageDigestSchedule,
   type MessageDigestWeekday,
@@ -22,7 +19,7 @@ const utcSchedule: DailyMessageDigestSchedule = {
 describe('daily Message Digest schedule', () => {
   it('returns the immediately preceding and exact next calendar boundaries', () => {
     expect(
-      previewDailyMessageDigestSchedule({
+      previewMessageDigestSchedule({
         schedule: utcSchedule,
         evaluatedAt: '2026-07-27T12:00:00.000Z',
       })
@@ -39,9 +36,9 @@ describe('daily Message Digest schedule', () => {
 
   it('treats a cadence boundary as preceding and keeps next strictly later', () => {
     expect(
-      getDailyMessageDigestBoundaryAtOrBefore(utcSchedule, '2026-07-27T09:00:00.000Z')
+      getMessageDigestBoundaryAtOrBefore(utcSchedule, '2026-07-27T09:00:00.000Z')
     ).toEqual({ ok: true, value: '2026-07-27T09:00:00.000Z' });
-    expect(getNextDailyMessageDigestBoundary(utcSchedule, '2026-07-27T09:00:00.000Z')).toEqual({
+    expect(getNextMessageDigestBoundary(utcSchedule, '2026-07-27T09:00:00.000Z')).toEqual({
       ok: true,
       value: '2026-07-28T09:00:00.000Z',
     });
@@ -61,7 +58,7 @@ describe('daily Message Digest schedule', () => {
     'rejects invalid local time %j',
     (localTime) => {
       expect(
-        previewDailyMessageDigestSchedule({
+        previewMessageDigestSchedule({
           schedule: { ...utcSchedule, localTime },
           evaluatedAt: '2026-07-27T12:00:00.000Z',
         })
@@ -74,7 +71,7 @@ describe('daily Message Digest schedule', () => {
 
   it('rejects an invalid IANA time zone and invalid evaluation instant', () => {
     expect(
-      getNextDailyMessageDigestBoundary(
+      getNextMessageDigestBoundary(
         { ...utcSchedule, timeZone: 'Not/A_Real_Zone' },
         '2026-07-27T12:00:00.000Z'
       )
@@ -82,7 +79,7 @@ describe('daily Message Digest schedule', () => {
       ok: false,
       error: { code: 'INVALID_TIME_ZONE', message: 'Invalid daily time zone' },
     });
-    expect(getNextDailyMessageDigestBoundary(utcSchedule, 'not-an-instant')).toEqual({
+    expect(getNextMessageDigestBoundary(utcSchedule, 'not-an-instant')).toEqual({
       ok: false,
       error: { code: 'INVALID_INSTANT', message: 'Invalid schedule instant' },
     });
@@ -91,11 +88,11 @@ describe('daily Message Digest schedule', () => {
   it('maps the same Warsaw local time to different winter and summer UTC instants', () => {
     const warsaw = warsawSchedule();
 
-    expect(getDailyMessageDigestBoundaryAtOrBefore(warsaw, '2026-01-15T12:00:00.000Z')).toEqual({
+    expect(getMessageDigestBoundaryAtOrBefore(warsaw, '2026-01-15T12:00:00.000Z')).toEqual({
       ok: true,
       value: '2026-01-15T02:00:00.000Z',
     });
-    expect(getDailyMessageDigestBoundaryAtOrBefore(warsaw, '2026-07-15T12:00:00.000Z')).toEqual({
+    expect(getMessageDigestBoundaryAtOrBefore(warsaw, '2026-07-15T12:00:00.000Z')).toEqual({
       ok: true,
       value: '2026-07-15T01:00:00.000Z',
     });
@@ -104,10 +101,10 @@ describe('daily Message Digest schedule', () => {
   it('creates a 23-hour Warsaw source window across spring-forward', () => {
     const warsaw = warsawSchedule();
     const before = successfulBoundary(
-      getDailyMessageDigestBoundaryAtOrBefore(warsaw, '2026-03-28T12:00:00.000Z')
+      getMessageDigestBoundaryAtOrBefore(warsaw, '2026-03-28T12:00:00.000Z')
     );
     const after = successfulBoundary(
-      getDailyMessageDigestBoundaryAtOrBefore(warsaw, '2026-03-29T12:00:00.000Z')
+      getMessageDigestBoundaryAtOrBefore(warsaw, '2026-03-29T12:00:00.000Z')
     );
 
     expect(before).toBe('2026-03-28T02:00:00.000Z');
@@ -118,10 +115,10 @@ describe('daily Message Digest schedule', () => {
   it('creates a 25-hour Warsaw source window across fall-back', () => {
     const warsaw = warsawSchedule();
     const before = successfulBoundary(
-      getDailyMessageDigestBoundaryAtOrBefore(warsaw, '2026-10-24T12:00:00.000Z')
+      getMessageDigestBoundaryAtOrBefore(warsaw, '2026-10-24T12:00:00.000Z')
     );
     const after = successfulBoundary(
-      getDailyMessageDigestBoundaryAtOrBefore(warsaw, '2026-10-25T12:00:00.000Z')
+      getMessageDigestBoundaryAtOrBefore(warsaw, '2026-10-25T12:00:00.000Z')
     );
 
     expect(before).toBe('2026-10-24T01:00:00.000Z');
@@ -195,9 +192,9 @@ describe('daily Message Digest schedule', () => {
 
   it('uses the previous boundary before send time and the same-day next boundary', () => {
     expect(
-      getDailyMessageDigestBoundaryAtOrBefore(utcSchedule, '2026-07-27T08:00:00.000Z')
+      getMessageDigestBoundaryAtOrBefore(utcSchedule, '2026-07-27T08:00:00.000Z')
     ).toEqual({ ok: true, value: '2026-07-26T09:00:00.000Z' });
-    expect(getNextDailyMessageDigestBoundary(utcSchedule, '2026-07-27T08:00:00.000Z')).toEqual({
+    expect(getNextMessageDigestBoundary(utcSchedule, '2026-07-27T08:00:00.000Z')).toEqual({
       ok: true,
       value: '2026-07-27T09:00:00.000Z',
     });
@@ -236,7 +233,7 @@ describe('daily Message Digest schedule', () => {
     };
 
     expect(
-      getDailyMessageDigestBoundaryAtOrBefore(nonexistent, '2026-03-29T12:00:00.000Z')
+      getMessageDigestBoundaryAtOrBefore(nonexistent, '2026-03-29T12:00:00.000Z')
     ).toEqual({ ok: true, value: '2026-03-29T01:00:00.000Z' });
   });
 
@@ -466,7 +463,7 @@ const _allWeekdaysCompileCheck: readonly MessageDigestWeekday[] = [
 void _allWeekdaysCompileCheck;
 
 function successfulBoundary(
-  result: ReturnType<typeof getDailyMessageDigestBoundaryAtOrBefore>
+  result: ReturnType<typeof getMessageDigestBoundaryAtOrBefore>
 ): string {
   if (!result.ok) throw new Error(result.error.message);
   return result.value;

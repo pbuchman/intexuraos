@@ -30,10 +30,6 @@ import type {
 } from './agent-compliance-validator.js';
 import {
   missingFieldsPrompt as missingFieldsPromptObj,
-  buildResumePreamble as buildResumePreambleFn,
-  buildActiveGoalSection as buildActiveGoalSectionFn,
-  parseRebaseResultOutput as parseRebaseResultOutputFn,
-  parseContinuationPrOutput as parseContinuationPrOutputFn,
   getTaskEventUrl as getTaskEventUrlFn,
   hasFatalExitCodeField as hasFatalExitCodeFieldFn,
 } from './task-dispatcher/prompts.js';
@@ -525,11 +521,6 @@ export class TaskDispatcher {
   }
 
   /** @internal Test-spy delegator. */
-  buildResumePreamble(task?: Task): string {
-    return buildResumePreambleFn(task);
-  }
-
-  /** @internal Test-spy delegator. */
   async startWorkerAttempt(
     task: Task,
     params: {
@@ -583,54 +574,11 @@ export class TaskDispatcher {
   /**
    * @internal
    * Preserved on the class so existing unit tests that spy via
-   * `internal.buildActiveGoalSection(...)` continue to work after the
-   * implementation moved to `task-dispatcher/prompts.ts` and the only
-   * production caller (`startWorkerAttempt`) moved to `TaskRunner`.
-   */
-  buildActiveGoalSection(task: Task | undefined, prompt: string): string {
-    return buildActiveGoalSectionFn(task, prompt);
-  }
-
-  /**
-   * @internal
-   * Preserved on the class so existing unit tests that spy via
    * `dispatcher.handleRuntimeEvents(...)` continue to work after the
    * implementation moved to `TaskRunner`.
    */
   async handleRuntimeEvents(task: Task, events: RuntimeEvent[]): Promise<void> {
     await this.taskRunner.handleRuntimeEvents(task, events);
-  }
-
-  /**
-   * @internal
-   * Preserved on the class so existing unit tests that spy via
-   * `getInternal().parseRebaseResultOutput(...)` continue to work after the
-   * implementation moved to `task-dispatcher/prompts.ts`.
-   */
-  parseRebaseResultOutput(output: string, taskId: string): TaskResult['rebaseResult'] | undefined {
-    return parseRebaseResultOutputFn(output, taskId, this.logger);
-  }
-
-  /**
-   * @internal
-   * Preserved on the class so existing unit tests that spy via
-   * `internal.parseContinuationPrOutput(...)` continue to work after the
-   * implementation moved to `task-dispatcher/prompts.ts`.
-   */
-  parseContinuationPrOutput(
-    taskId: string,
-    prOutput: string
-  ):
-    | {
-        url?: string;
-        number?: number;
-        headRefName?: string;
-        title?: string;
-        state?: string;
-        mergedAt?: string | null;
-      }
-    | undefined {
-    return parseContinuationPrOutputFn(taskId, prOutput, this.logger);
   }
 
   async prepareComplianceValidationInput(
