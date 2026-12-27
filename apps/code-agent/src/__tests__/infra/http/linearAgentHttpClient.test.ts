@@ -44,7 +44,7 @@ describe('linearAgentHttpClient', () => {
       linearIssueType: 'feature',
       linearFallback: true,
       linearFallbackAlreadyReported: true,
-      linearFallbackError: expect.stringContaining('ECONNREFUSED'),
+      linearFallbackError: 'Network request failed',
     });
     expect(mockLogger.error).toHaveBeenCalledTimes(2);
     expect(mockLogger.error).toHaveBeenNthCalledWith(1, expect.any(Object), 'linear-agent generateTitle failed');
@@ -292,7 +292,7 @@ describe('linearAgentHttpClient', () => {
         expect(result.error.alreadyReported).toBe(true);
         expect(mockLogger.error).toHaveBeenCalledTimes(1);
         expect(result.error.code).toBe('UNKNOWN');
-        expect(result.error.message).toContain('ECONNREFUSED');
+        expect(result.error.message).toBe('Network request failed');
       } else {
         expect.fail('Expected error result');
       }

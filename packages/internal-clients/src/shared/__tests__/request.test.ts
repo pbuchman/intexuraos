@@ -55,13 +55,17 @@ describe('sendInternalRequest', () => {
   });
 
   it.each([
-    ['ECONNREFUSED', { networkCode: 'ECONNREFUSED' }],
-    ['UND_ERR_SOCKET', { networkCode: 'UND_ERR_SOCKET' }],
-    ['ECONNREFUSED untrusted text', {}],
-    [123, {}],
-  ])('propagates only recognized fetch cause codes (%s)', async (code, diagnostics) => {
+    ['ECONNREFUSED', { networkCode: 'ECONNREFUSED' }, true],
+    ['UNKNOWN', {}, true],
+    ['ECONNREFUSED', { networkCode: 'ECONNREFUSED' }, false],
+    ['UND_ERR_SOCKET', { networkCode: 'UND_ERR_SOCKET' }, false],
+    ['ECONNREFUSED untrusted text', {}, false],
+    [123, {}, false],
+  ])('propagates only recognized fetch codes (%s, %j, direct %s)', async (code, diagnostics, direct) => {
     const cause = { code, message: 'private connection details', address: 'private address' };
-    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('fetch failed', { cause }));
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(
+      direct ? Object.assign(new Error('fetch failed'), { code }) : new TypeError('fetch failed', { cause })
+    );
     const warn = vi.fn();
 
     const result = await sendInternalRequest({

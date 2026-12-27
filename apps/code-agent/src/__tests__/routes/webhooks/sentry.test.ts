@@ -10,7 +10,9 @@ import { intexuraFastifyPlugin } from '@intexuraos/common-http';
 import { err, ok } from '@intexuraos/common-core';
 import nock from 'nock';
 import pino from 'pino';
-import { resetServices, setServices, type ServiceContainer } from '../../../services.js';
+import { createLinearIssueService } from '../../../domain/services/linearIssueService.js';
+import { createLinearAgentHttpClient } from '../../../infra/http/linearAgentHttpClient.js';
+import { getServices, resetServices, setServices, type ServiceContainer } from '../../../services.js';
 import {
   normalizeRawBodyChunk,
   readRawBody,
@@ -390,6 +392,36 @@ describe('POST /webhooks/sentry', () => {
     });
     expect(response.statusCode).toBe(503);
     expect(nock.isDone()).toBe(true);
+    expect(codeTaskCreate).not.toHaveBeenCalled();
+  });
+
+  it('returns a safe 503 when keyed creation loses its response with an unknown code', async () => {
+    const { logger, linearIssueService } = getServices();
+    const linearAgentClient = createLinearAgentHttpClient({
+      baseUrl: 'http://linear.test', internalAuthToken: 'test-token', timeoutMs: 1000,
+    }, logger);
+    vi.mocked(linearIssueService.ensureIssueExists).mockImplementation(
+      createLinearIssueService({ linearAgentClient, logger }).ensureIssueExists
+    );
+    nock('http://linear.test').post('/internal/linear/issues/generate-title').reply(200, {
+      success: true, data: { title: 'Bug', issueType: 'bug' },
+    });
+    nock('http://linear.test').post('/internal/issues')
+      .replyWithError({ code: 'UNKNOWN_CODE', message: 'private sentinel' });
+    const payload = JSON.stringify(buildIssueBody());
+    const response = await app.inject({
+      method: 'POST',
+      url: '/webhooks/sentry',
+      headers: {
+        'content-type': 'application/json',
+        'sentry-hook-resource': 'issue',
+        'sentry-hook-signature': sign(payload),
+      },
+      payload,
+    });
+    expect(nock.isDone()).toBe(true);
+    expect(response.statusCode).toBe(503);
+    expect(response.body).not.toContain('private sentinel');
     expect(codeTaskCreate).not.toHaveBeenCalled();
   });
 

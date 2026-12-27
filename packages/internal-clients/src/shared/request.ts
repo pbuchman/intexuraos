@@ -40,7 +40,9 @@ const NETWORK_CODES = [
 ] as const;
 
 function getNetworkCode(error: unknown): (typeof NETWORK_CODES)[number] | undefined {
-  const causeCode = (error as { cause?: { code?: unknown } } | null)?.cause?.code;
+  // Native fetch nests the socket code, while node-fetch exposes it directly.
+  const failure = error as { cause?: { code?: unknown }; code?: unknown } | null;
+  const causeCode = failure?.cause?.code ?? failure?.code;
   return NETWORK_CODES.find((code) => code === causeCode);
 }
 
