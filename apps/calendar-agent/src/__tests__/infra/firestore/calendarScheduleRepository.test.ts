@@ -318,6 +318,21 @@ describe('calendarScheduleRepository', () => {
       expect(schedules).toHaveBeenCalledTimes(2);
     });
 
+    it.each(['schedules', 'runs'])(
+      'reports a disconnect immediately when %s is opening',
+      async (opening) => {
+        const { repo, schedules, runs } = watchedRepository();
+        const opened = new MonitoringWatchError('opened', 40, false);
+        const disconnected = new MonitoringWatchError('disconnected', 100, false);
+        schedules.mockRejectedValueOnce(opening === 'schedules' ? opened : disconnected);
+        runs.mockRejectedValueOnce(opening === 'runs' ? opened : disconnected);
+
+        await expect(repo.monitoring?.(now)).rejects.toBe(disconnected);
+        expect(schedules).toHaveBeenCalledTimes(1);
+        expect(runs).toHaveBeenCalledTimes(1);
+      }
+    );
+
     it.each(['disconnected', 'stale', 'filter', 'reset'] as const)(
       'reports %s immediately',
       async (reason) => {

@@ -291,16 +291,24 @@ export function createCalendarScheduleRepository(): CalendarScheduleRepository {
       }
     },
     async monitoring(now): ReturnType<NonNullable<CalendarScheduleRepository['monitoring']>> {
-      const readWatches = (): Promise<[readonly CalendarSchedule[], readonly CalendarScheduleRun[]]> =>
-        Promise.all([monitoringSchedules.read(new Date(now)), monitoringRuns.read(new Date(now))]);
+      // Handle opening per watch so it cannot mask a concurrent failure in Promise.all.
+      function retryIfOpening(error: unknown): null {
+        if (error instanceof MonitoringWatchError && error.reason === 'opened') return null;
+        throw error;
+      }
 
-      // Give a reopening stream one chance to catch up within the host's 3s probe timeout.
-      // Recheck both caches so a successful response always uses synchronized data.
-      const [schedules, history] = await readWatches().catch(async (error: unknown) => {
-        if (!(error instanceof MonitoringWatchError) || error.reason !== 'opened') throw error;
+      let [schedules, history] = await Promise.all([
+        monitoringSchedules.read(new Date(now)).catch(retryIfOpening),
+        monitoringRuns.read(new Date(now)).catch(retryIfOpening),
+      ]);
+      if (schedules === null || history === null) {
+        // Recheck both caches once within the host's 3s probe timeout.
         await new Promise<void>((resolve) => setTimeout(resolve, WATCH_RECHECK_MS));
-        return await readWatches();
-      });
+        [schedules, history] = await Promise.all([
+          monitoringSchedules.read(new Date(now)),
+          monitoringRuns.read(new Date(now)),
+        ]);
+      }
       const cutoff = new Date(Date.parse(now) - 7 * 86400000).toISOString();
       const runs = history.filter((run) => run.scheduledFor >= cutoff);
       let pendingCount = 0;
