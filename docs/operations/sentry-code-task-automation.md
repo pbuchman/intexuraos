@@ -114,7 +114,13 @@ unset and the normal worker resolution fallback is desired for development.
    without creating another task. Later regressed or reopened transitions use a
    separate dedupe key so a resolved issue can create a new task when it becomes
    active again.
-7. Code-agent creates or links the Linear issue for the Sentry issue.
+7. Before creating a Linear issue, code-agent checks Linear Agent and User
+   Service health in parallel. Linking a checkpointed issue requires only
+   Linear Agent. If a dependency is unavailable, code-agent releases the lease
+   and returns HTTP 503. SentryBox retains the automatic delivery and backs off
+   before retrying. A connection failure before title generation or a lost
+   response during keyed issue creation also defers delivery. Retries reuse the
+   original idempotency key. A completed task needs no readiness check.
 8. Code-agent queues a CodeTask with `agentType: "sentry"` and the configured
    Sentry worker type.
 9. The orchestrator dispatches the worker with Linear access and the private

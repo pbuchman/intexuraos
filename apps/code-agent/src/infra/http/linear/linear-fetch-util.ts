@@ -16,7 +16,7 @@ export type LinearFetchResult<T> =
   | { kind: 'http-error'; status: number; errorText: string }
   | { kind: 'invalid-body'; body: unknown }
   | { kind: 'timeout' }
-  | { kind: 'network-error'; error: unknown };
+  | { kind: 'network-error'; error: unknown; networkCode?: string | undefined };
 
 export interface FetchLinearAgentOptions {
   url: string;
@@ -79,6 +79,7 @@ export async function fetchLinearAgent<T>(
       return {
         kind: 'network-error',
         error: new Error(transport.error.message),
+        networkCode: transport.error.networkCode,
       };
     }
 

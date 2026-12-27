@@ -2,6 +2,7 @@
  * Unit tests for processing Sentry webhook deliveries under an atomic lease.
  */
 
+import nock from 'nock';
 import { createHmac } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Timestamp } from '@google-cloud/firestore';
@@ -13,6 +14,8 @@ import type { AcquireSentryTaskReservationInput } from '../../domain/models/sent
 import { processSentryWebhook, type ProcessSentryWebhookInput } from '../../domain/usecases/processSentryWebhook.js';
 import { verifySentrySignature } from '../../infra/sentry-webhook-auth.js';
 import { parseSentryIssueEvent } from '../../infra/sentry-event-parser.js';
+import { createLinearIssueService } from '../../domain/services/linearIssueService.js';
+import { createLinearAgentHttpClient } from '../../infra/http/linearAgentHttpClient.js';
 import { createMockLogger } from '../helpers/mockLogger.js';
 import { createFakeTask } from '../helpers/mockFirestore.js';
 import { createFirestoreSentryIssueEventRepository } from '../../infra/firestore/sentryIssueEventRepository.js';
@@ -228,10 +231,10 @@ function installMocks(overrides: MockOverrides = {}): MocksShape {
   };
 }
 
-function installMocksWithRealSentryRepository(): MocksShape {
+function installMocksWithRealSentryRepository(firestore = createFakeFirestore()): MocksShape {
   const installed = installMocks();
   const realRepository = createFirestoreSentryIssueEventRepository({
-    firestore: createFakeFirestore() as unknown as Firestore,
+    firestore: firestore as unknown as Firestore,
     logger: createMockLogger() as never,
   });
   setServices({
@@ -260,6 +263,7 @@ function buildInput(partial: Partial<ProcessSentryWebhookInput> = {}): ProcessSe
     repository: partial.repository ?? 'pbuchman/intexuraos',
     baseBranch: partial.baseBranch ?? 'development',
     verifySignature: partial.verifySignature ?? verifySentrySignature,
+    linearDependenciesReady: partial.linearDependenciesReady ?? vi.fn().mockResolvedValue(true),
     parseIssueEvent: partial.parseIssueEvent ?? parseSentryIssueEvent,
   };
 }
@@ -281,6 +285,7 @@ describe('processSentryWebhook', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     resetServices();
   });
 
@@ -346,6 +351,111 @@ describe('processSentryWebhook', () => {
       linearIssueId: 'INT-200',
     });
     expect(mocks.sentryIssueEventRepo.failReservation).not.toHaveBeenCalled();
+  });
+
+  it('releases a cold-start lease and processes a redelivery exactly once after readiness', async () => {
+    resetServices();
+    mocks = installMocksWithRealSentryRepository();
+    const linearDependenciesReady = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+    const delivery = buildInput({ linearDependenciesReady });
+
+    expect(await processSentryWebhook(delivery)).toMatchObject({ ok: false, reason: 'retryable' });
+    expect(mocks.linearIssueService.ensureIssueExists).not.toHaveBeenCalled();
+    expect(mocks.codeTaskRepo.create).not.toHaveBeenCalled();
+    expect(mocks.taskEnqueueService.enqueue).not.toHaveBeenCalled();
+
+    expect(await processSentryWebhook(delivery)).toMatchObject({ ok: true, outcome: 'processed' });
+    expect(await processSentryWebhook(delivery)).toMatchObject({ ok: true, outcome: 'duplicate' });
+    expect(linearDependenciesReady).toHaveBeenCalledTimes(2);
+    expect(mocks.linearIssueService.ensureIssueExists).toHaveBeenCalledTimes(1);
+    expect(mocks.codeTaskRepo.create).toHaveBeenCalledTimes(1);
+    expect(mocks.taskEnqueueService.enqueue).toHaveBeenCalledTimes(1);
+  });
+
+  describe('Linear transport failures', () => {
+    const baseUrl = 'http://linear.test';
+    const titlePath = '/internal/linear/issues/generate-title';
+    const key = 'sentry:intexuraos:intexuraos-development:4509001:issue:created';
+    const title = { success: true, data: { title: 'Bug', issueType: 'bug' } };
+    const issue = {
+      success: true,
+      data: { id: 'existing', identifier: 'INT-200', title: 'Bug', url: 'https://linear.test/INT-200' },
+    };
+
+    function setup(): { logger: ReturnType<typeof createMockLogger>; firestore: Firestore } {
+      resetServices();
+      const firestore = createFakeFirestore();
+      mocks = installMocksWithRealSentryRepository(firestore);
+      const logger = createMockLogger();
+      const linearAgentClient = createLinearAgentHttpClient({
+        baseUrl, internalAuthToken: 'test-token', timeoutMs: 250,
+      }, logger);
+      const service = createLinearIssueService({ linearAgentClient, logger });
+      mocks.linearIssueService.ensureIssueExists.mockImplementation(service.ensureIssueExists);
+      return { logger, firestore: firestore as unknown as Firestore };
+    }
+
+    afterEach(() => {
+      nock.cleanAll();
+    });
+
+    it.each([
+      ['ECONNRESET', { networkCode: 'ECONNRESET' }],
+      ['timeout', { networkCode: 'ETIMEDOUT' }],
+      ['UNKNOWN_CODE', {}],
+    ] as const)('reuses the creation key after %s and enqueues once', async (failure, diagnostics) => {
+      const { logger, firestore } = setup();
+      const delivery = buildInput({ logger });
+      const deferred = { ok: false, reason: 'retryable', message: 'Linear connection unavailable' };
+      nock(baseUrl).post(titlePath).replyWithError({ code: 'ECONNREFUSED', message: 'private sentinel' });
+      expect(await processSentryWebhook(delivery)).toEqual(deferred);
+      expect(nock.isDone()).toBe(true);
+
+      nock(baseUrl).post(titlePath).reply(200, title);
+      const create = nock(baseUrl).post('/internal/issues', (body: { idempotencyKey: string; title: string }) => body.idempotencyKey === key && body.title === 'Bug');
+      if (failure === 'timeout') {
+        create.delayConnection(1000).reply(200, issue);
+      } else {
+        create.replyWithError({ code: failure, message: 'private sentinel' });
+      }
+      expect(await processSentryWebhook(delivery)).toEqual(deferred);
+      expect(nock.isDone()).toBe(true);
+      const stored = await firestore.collection('sentry-issue-events').get();
+      expect(stored.docs.map((doc) => doc.get('failureReason'))).toContain(deferred.message);
+      expect(JSON.stringify(stored.docs.map((doc) => doc.data()))).not.toContain('private sentinel');
+      expect(mocks.codeTaskRepo.create).not.toHaveBeenCalled();
+
+      nock(baseUrl).post(titlePath).reply(200, title);
+      nock(baseUrl).post('/internal/issues', (body: { idempotencyKey: string; title: string }) => body.idempotencyKey === key && body.title === 'Bug').reply(200, issue);
+      expect(await processSentryWebhook(delivery)).toMatchObject({ ok: true, outcome: 'processed' });
+      expect(nock.isDone()).toBe(true);
+      expect(mocks.codeTaskRepo.create).toHaveBeenCalledTimes(1);
+      expect(mocks.taskEnqueueService.enqueue).toHaveBeenCalledTimes(1);
+      expect(logger.error).not.toHaveBeenCalled();
+      expect(vi.mocked(logger.warn).mock.calls).toStrictEqual([
+        [{ _skipSentry: true, operation: 'generateTitle', networkCode: 'ECONNREFUSED' },
+          'Deferring Linear operation for redelivery'],
+        [{ _skipSentry: true, operation: 'createIssue', ...diagnostics },
+          'Deferring Linear operation for redelivery'],
+      ]);
+      expect(JSON.stringify(vi.mocked(logger.info).mock.calls)).not.toContain('private sentinel');
+    });
+
+    it('uses the prompt after a title reset without repeating the billed request', async () => {
+      const { logger } = setup();
+      nock(baseUrl).post(titlePath).replyWithError({ code: 'ECONNRESET', message: 'private sentinel' });
+      nock(baseUrl).post('/internal/issues', (body: { idempotencyKey: string; title: string; description: string }) =>
+        body.idempotencyKey === key && body.title === body.description.slice('## Code Task\n\n'.length).slice(0, 77) + '...'
+      ).reply(200, issue);
+
+      expect(await processSentryWebhook(buildInput({ logger }))).toMatchObject({ ok: true, outcome: 'processed' });
+      expect(nock.isDone()).toBe(true);
+      expect(logger.warn).not.toHaveBeenCalled();
+      expect(vi.mocked(logger.error).mock.calls).toEqual([
+        [{ error: new Error('ECONNRESET'), networkCode: 'ECONNRESET' }, 'linear-agent generateTitle request failed'],
+      ]);
+      expect(mocks.taskEnqueueService.enqueue).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('creates one Linear issue and one code task for two Sentry issues from one dispatch attempt', async () => {

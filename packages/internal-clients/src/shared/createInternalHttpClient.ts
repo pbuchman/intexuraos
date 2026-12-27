@@ -16,7 +16,7 @@
  */
 
 import { unwrapEnvelope } from './envelope.js';
-import { sendInternalRequest } from './request.js';
+import { sendInternalRequest, type InternalTransportError } from './request.js';
 import { setTimeout as delay } from 'node:timers/promises';
 
 type LogFn = (obj: object, msg?: string) => void;
@@ -54,8 +54,7 @@ export interface InternalHttpClientRequest {
 }
 
 export type InternalHttpClientError =
-  | { code: 'TIMEOUT'; message: string }
-  | { code: 'NETWORK_ERROR'; message: string }
+  | InternalTransportError
   | {
       code: 'API_ERROR';
       message: string;

@@ -8,6 +8,8 @@
 import type { Result } from '@intexuraos/common-core';
 
 export interface CreateIssueRequest {
+  /** Caller can defer this operation to durable redelivery. */
+  deferOnNetworkError?: boolean;
   userId: string;
   title: string;
   description: string;
@@ -47,6 +49,8 @@ export interface ValidatedIssue {
 }
 
 export interface GenerateTitleRequest {
+  /** Caller can defer this operation to durable redelivery. */
+  deferOnNetworkError?: boolean;
   userId: string;
   description: string;
 }
@@ -110,6 +114,7 @@ export interface IssueContext {
 }
 
 export interface LinearAgentError {
+  retryable?: boolean;
   /** The client or upstream service already reported this failure. Avoid duplicate alerts. */
   alreadyReported?: boolean;
   code: 'UNAVAILABLE' | 'RATE_LIMITED' | 'INVALID_REQUEST' | 'NOT_FOUND' | 'UNKNOWN';
