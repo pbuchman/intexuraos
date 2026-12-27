@@ -11,6 +11,7 @@ import { logIncomingRequest } from '@intexuraos/common-http';
 import { getServices } from '../../services.js';
 import { loadConfig } from '../../config.js';
 import { processSentryWebhook } from '../../domain/usecases/processSentryWebhook.js';
+import { linearDependenciesReady } from '../../infra/http/linear/readiness.js';
 import { verifySentrySignature } from '../../infra/sentry-webhook-auth.js';
 import { parseSentryIssueEvent } from '../../infra/sentry-event-parser.js';
 
@@ -46,7 +47,7 @@ const sentryWebhookResponseSchema = {
       },
     },
     503: {
-      description: 'A previous delivery still holds the processing lease',
+      description: 'Processing lease busy or Linear dependencies temporarily unavailable',
       type: 'object',
       properties: {
         success: { type: 'boolean' },
@@ -118,6 +119,9 @@ export const sentryWebhookRoute: FastifyPluginCallback = (fastify, _opts, done) 
         baseBranch: config.sentryCodeTaskBaseBranch,
         verifySignature: verifySentrySignature,
         parseIssueEvent: parseSentryIssueEvent,
+        linearDependenciesReady: process.env['E2E_MODE'] === 'true'
+          ? (): Promise<boolean> => Promise.resolve(true)
+          : (needsTitle): Promise<boolean> => linearDependenciesReady(config, needsTitle, logger),
       });
 
       if (!result.ok) {

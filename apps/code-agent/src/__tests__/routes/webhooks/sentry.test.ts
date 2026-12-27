@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fastify, { type FastifyInstance } from 'fastify';
 import { intexuraFastifyPlugin } from '@intexuraos/common-http';
 import { err, ok } from '@intexuraos/common-core';
+import nock from 'nock';
 import pino from 'pino';
 import { resetServices, setServices, type ServiceContainer } from '../../../services.js';
 import {
@@ -51,6 +52,15 @@ describe('POST /webhooks/sentry', () => {
   let sentryRouteSchema: unknown;
 
   beforeEach(async () => {
+    vi.stubEnv('E2E_MODE', 'false');
+    vi.stubEnv('INTEXURAOS_LINEAR_AGENT_URL', 'http://linear.test');
+    vi.stubEnv('INTEXURAOS_USER_SERVICE_URL', 'http://users.test');
+    nock('http://linear.test').persist().get('/health').reply(200, {
+      status: 'ok', serviceName: 'linear-agent',
+    });
+    nock('http://users.test').persist().get('/health').reply(200, {
+      status: 'ok', serviceName: 'user-service',
+    });
     process.env['INTEXURAOS_SENTRY_WEBHOOK_SECRET'] = WEBHOOK_SECRET;
     process.env['INTEXURAOS_SENTRY_AUTOMATION_USER_ID'] = 'sentry-automation-user';
     process.env['INTEXURAOS_ORCHESTRATOR_SECRET'] = 'orchestrator-secret';
@@ -118,6 +128,8 @@ describe('POST /webhooks/sentry', () => {
   });
 
   afterEach(async () => {
+    nock.cleanAll();
+    vi.unstubAllEnvs();
     await app.close();
     resetServices();
     delete process.env['INTEXURAOS_SENTRY_WEBHOOK_SECRET'];
@@ -349,6 +361,68 @@ describe('POST /webhooks/sentry', () => {
         message: 'reserve failed',
       },
     }));
+  });
+
+  it.each([
+    [503, 'linear-agent', 'ok'],
+    [200, 'another-service', 'ok'],
+    [200, 'linear-agent', 'degraded'],
+    [200, 'linear-agent', 'ok'],
+  ] as const)('defers delivery for unhealthy dependencies (%i, %s, %s)', async (status, serviceName, health) => {
+    nock.cleanAll();
+    nock('http://linear.test').get('/health').reply(status, { status: health, serviceName });
+    const userHealth = nock('http://users.test').get('/health');
+    if (status === 200 && serviceName === 'linear-agent' && health === 'ok') {
+      userHealth.replyWithError('connection refused');
+    } else {
+      userHealth.reply(200, { status: 'ok', serviceName: 'user-service' });
+    }
+    const payload = JSON.stringify(buildIssueBody());
+    const response = await app.inject({
+      method: 'POST',
+      url: '/webhooks/sentry',
+      headers: {
+        'content-type': 'application/json',
+        'sentry-hook-resource': 'issue',
+        'sentry-hook-signature': sign(payload),
+      },
+      payload,
+    });
+    expect(response.statusCode).toBe(503);
+    expect(nock.isDone()).toBe(true);
+    expect(codeTaskCreate).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('resumes a checkpoint without the title service (E2E %s)', async (e2e) => {
+    vi.stubEnv('E2E_MODE', String(e2e));
+    sentryReservationAcquire.mockResolvedValue(ok({
+      kind: 'acquired',
+      transitionKey: 'transition',
+      issueKey: 'issue',
+      leaseToken: 'lease-token',
+      codeTaskId: 'task_stable',
+      linearIssueId: 'INT-200',
+    }));
+    nock.cleanAll();
+    if (!e2e) {
+      nock('http://linear.test').get('/health').reply(200, {
+        status: 'ok', serviceName: 'linear-agent',
+      });
+    }
+    const payload = JSON.stringify(buildIssueBody());
+    const response = await app.inject({
+      method: 'POST',
+      url: '/webhooks/sentry',
+      headers: {
+        'content-type': 'application/json',
+        'sentry-hook-resource': 'issue',
+        'sentry-hook-signature': sign(payload),
+      },
+      payload,
+    });
+    expect(response.statusCode).toBe(200);
+    expect(nock.isDone()).toBe(true);
+    expect(codeTaskCreate).toHaveBeenCalledTimes(1);
   });
 
   it('returns service unavailable while an active lease has no task', async () => {

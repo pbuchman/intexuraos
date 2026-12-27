@@ -13,6 +13,8 @@ import type { AcquireSentryTaskReservationInput } from '../../domain/models/sent
 import { processSentryWebhook, type ProcessSentryWebhookInput } from '../../domain/usecases/processSentryWebhook.js';
 import { verifySentrySignature } from '../../infra/sentry-webhook-auth.js';
 import { parseSentryIssueEvent } from '../../infra/sentry-event-parser.js';
+import { createLinearIssueService } from '../../domain/services/linearIssueService.js';
+import { createLinearAgentHttpClient } from '../../infra/http/linearAgentHttpClient.js';
 import { createMockLogger } from '../helpers/mockLogger.js';
 import { createFakeTask } from '../helpers/mockFirestore.js';
 import { createFirestoreSentryIssueEventRepository } from '../../infra/firestore/sentryIssueEventRepository.js';
@@ -260,6 +262,7 @@ function buildInput(partial: Partial<ProcessSentryWebhookInput> = {}): ProcessSe
     repository: partial.repository ?? 'pbuchman/intexuraos',
     baseBranch: partial.baseBranch ?? 'development',
     verifySignature: partial.verifySignature ?? verifySentrySignature,
+    linearDependenciesReady: partial.linearDependenciesReady ?? vi.fn().mockResolvedValue(true),
     parseIssueEvent: partial.parseIssueEvent ?? parseSentryIssueEvent,
   };
 }
@@ -281,6 +284,7 @@ describe('processSentryWebhook', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     resetServices();
   });
 
@@ -346,6 +350,63 @@ describe('processSentryWebhook', () => {
       linearIssueId: 'INT-200',
     });
     expect(mocks.sentryIssueEventRepo.failReservation).not.toHaveBeenCalled();
+  });
+
+  it('releases a cold-start lease and processes a redelivery exactly once after readiness', async () => {
+    resetServices();
+    mocks = installMocksWithRealSentryRepository();
+    const linearDependenciesReady = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+    const delivery = buildInput({ linearDependenciesReady });
+
+    expect(await processSentryWebhook(delivery)).toMatchObject({ ok: false, reason: 'retryable' });
+    expect(mocks.linearIssueService.ensureIssueExists).not.toHaveBeenCalled();
+    expect(mocks.codeTaskRepo.create).not.toHaveBeenCalled();
+    expect(mocks.taskEnqueueService.enqueue).not.toHaveBeenCalled();
+
+    expect(await processSentryWebhook(delivery)).toMatchObject({ ok: true, outcome: 'processed' });
+    expect(await processSentryWebhook(delivery)).toMatchObject({ ok: true, outcome: 'duplicate' });
+    expect(linearDependenciesReady).toHaveBeenCalledTimes(2);
+    expect(mocks.linearIssueService.ensureIssueExists).toHaveBeenCalledTimes(1);
+    expect(mocks.codeTaskRepo.create).toHaveBeenCalledTimes(1);
+    expect(mocks.taskEnqueueService.enqueue).toHaveBeenCalledTimes(1);
+  });
+
+  it('defers a refused title call and reuses the issue key after a lost creation response', async () => {
+    resetServices();
+    mocks = installMocksWithRealSentryRepository();
+    const logger = createMockLogger();
+    const linearAgentClient = createLinearAgentHttpClient({
+      baseUrl: 'http://linear.test', internalAuthToken: 'test-token', timeoutMs: 1000,
+    }, logger);
+    const service = createLinearIssueService({ linearAgentClient, logger });
+    mocks.linearIssueService.ensureIssueExists.mockImplementation(service.ensureIssueExists);
+    const title = { success: true, data: { title: 'Bug', issueType: 'bug' } };
+    const request = vi.spyOn(globalThis, 'fetch')
+      .mockRejectedValueOnce(new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } }))
+      .mockResolvedValueOnce(Response.json(title))
+      .mockRejectedValueOnce(new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } }))
+      .mockResolvedValueOnce(Response.json(title))
+      .mockResolvedValueOnce(Response.json({
+        success: true, data: { id: 'existing', identifier: 'INT-200', title: 'Bug', url: 'https://linear.test/INT-200' },
+      }));
+    const delivery = buildInput();
+    expect(await processSentryWebhook(delivery)).toMatchObject({ ok: false, reason: 'retryable' });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(await processSentryWebhook(delivery)).toMatchObject({ ok: false, reason: 'retryable' });
+    expect(mocks.codeTaskRepo.create).not.toHaveBeenCalled();
+    expect(await processSentryWebhook(delivery)).toMatchObject({ ok: true, outcome: 'processed' });
+    const creationKeys = request.mock.calls
+      .filter(([url]) => url === 'http://linear.test/internal/issues')
+      .map(([, init]) => (JSON.parse(String(init?.body)) as { idempotencyKey: string }).idempotencyKey);
+    const key = 'sentry:intexuraos:intexuraos-development:4509001:issue:created';
+    expect(creationKeys).toEqual([key, key]);
+    expect(mocks.codeTaskRepo.create).toHaveBeenCalledTimes(1);
+    expect(mocks.taskEnqueueService.enqueue).toHaveBeenCalledTimes(1);
+    expect(logger.error).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledWith(
+      { _skipSentry: true, operation: 'generateTitle', networkCode: 'ECONNREFUSED' },
+      'Deferring Linear operation for redelivery'
+    );
   });
 
   it('creates one Linear issue and one code task for two Sentry issues from one dispatch attempt', async () => {
