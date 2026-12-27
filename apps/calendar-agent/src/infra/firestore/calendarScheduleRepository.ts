@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { getErrorMessage, ok, type Result } from '@intexuraos/common-core';
+import { getErrorMessage, MonitoringWatchError, ok, type Result } from '@intexuraos/common-core';
 import { createFirestoreSnapshotCache, getFirestore } from '@intexuraos/infra-firestore';
 import type { CalendarError } from '../../domain/errors.js';
 import {
@@ -30,6 +30,7 @@ import type {
 
 const SCHEDULES_COLLECTION = 'calendar_schedules';
 const RUNS_COLLECTION = 'calendar_schedule_runs';
+const WATCH_RECHECK_MS = 1000;
 type FirestoreTransaction = Parameters<
   Parameters<ReturnType<typeof getFirestore>['runTransaction']>[0]
 >[0];
@@ -290,10 +291,16 @@ export function createCalendarScheduleRepository(): CalendarScheduleRepository {
       }
     },
     async monitoring(now): ReturnType<NonNullable<CalendarScheduleRepository['monitoring']>> {
-      const [schedules, history] = await Promise.all([
-        monitoringSchedules.read(new Date(now)),
-        monitoringRuns.read(new Date(now)),
-      ]);
+      const readWatches = (): Promise<[readonly CalendarSchedule[], readonly CalendarScheduleRun[]]> =>
+        Promise.all([monitoringSchedules.read(new Date(now)), monitoringRuns.read(new Date(now))]);
+
+      // Give a reopening stream one chance to catch up within the host's 3s probe timeout.
+      // Recheck both caches so a successful response always uses synchronized data.
+      const [schedules, history] = await readWatches().catch(async (error: unknown) => {
+        if (!(error instanceof MonitoringWatchError) || error.reason !== 'opened') throw error;
+        await new Promise<void>((resolve) => setTimeout(resolve, WATCH_RECHECK_MS));
+        return await readWatches();
+      });
       const cutoff = new Date(Date.parse(now) - 7 * 86400000).toISOString();
       const runs = history.filter((run) => run.scheduledFor >= cutoff);
       let pendingCount = 0;
