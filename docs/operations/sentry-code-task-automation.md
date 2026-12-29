@@ -255,7 +255,7 @@ To test signature rejection locally, send the same payload with a bogus
 Suppression is a code change, not a Sentry-side ignore. A suppression PR must
 include:
 
-- Sentry URL
+- Standalone `projectSlug/issueId` in public PRs. Keep the private Sentry URL in the task result.
 - Linear issue
 - why the report is clearly not an application error
 - the code-level suppression change

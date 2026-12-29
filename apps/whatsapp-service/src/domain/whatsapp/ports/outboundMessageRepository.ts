@@ -81,12 +81,21 @@ export interface OutboundMessageRepository {
   deleteByWamid(wamid: string): Promise<Result<void, WhatsAppError>>;
 
   reserveIdempotentDelivery(input: Readonly<{
+    prepareBeforeSend?: boolean;
     userId?: string | undefined;
     idempotencyKey: string;
     payloadDigest: string;
     now: string;
     expiresAt: number;
   }>): Promise<IdempotentDeliveryReserveResult>;
+
+  startPreparedDelivery(input: Readonly<{
+    idempotencyKey: string;
+    payloadDigest: string;
+    userId: string;
+    claimedAt: string;
+    now: string;
+  }>): Promise<IdempotentDeliveryMutationResult>;
 
   completeIdempotentDelivery(input: Readonly<{
     idempotencyKey: string;
@@ -104,6 +113,7 @@ export interface OutboundMessageRepository {
     idempotencyKey: string;
     payloadDigest: string;
     now: string;
+    claimedAt?: string;
     failureCode: string;
   }>): Promise<IdempotentDeliveryMutationResult>;
 

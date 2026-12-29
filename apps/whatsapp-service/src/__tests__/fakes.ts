@@ -4352,7 +4352,7 @@ export class FakeOutboundMessageRepository implements OutboundMessageRepository 
     {
       payloadDigest: string;
       userId?: string | undefined;
-      state: 'sending' | 'retry_ready' | 'sent' | 'ambiguous' | 'failed';
+      state: 'preparing' | 'sending' | 'retry_ready' | 'sent' | 'ambiguous' | 'failed';
       createdAt: string;
       updatedAt: string;
       failureCode?: string | undefined;
@@ -4412,11 +4412,16 @@ export class FakeOutboundMessageRepository implements OutboundMessageRepository 
         return { ok: false, code: 'CORRELATED_REPLAY_CONFLICT' };
       if (existing.userId !== undefined && existing.userId !== input.userId)
         return { ok: false, code: 'CORRELATED_REPLAY_CONFLICT' };
-      if (existing.state === 'retry_ready') {
+      if (
+        existing.state === 'retry_ready' ||
+        (existing.state === 'preparing' &&
+          input.prepareBeforeSend === true &&
+          Date.parse(input.now) - Date.parse(existing.updatedAt) >= 15 * 60 * 1000)
+      ) {
         this.idempotentDeliveries.set(input.idempotencyKey, {
           payloadDigest: existing.payloadDigest,
           ...(existing.userId === undefined ? {} : { userId: existing.userId }),
-          state: 'sending',
+          state: input.prepareBeforeSend === true ? 'preparing' : 'sending',
           createdAt: existing.createdAt,
           updatedAt: input.now,
         });
@@ -4448,11 +4453,30 @@ export class FakeOutboundMessageRepository implements OutboundMessageRepository 
     this.idempotentDeliveries.set(input.idempotencyKey, {
       payloadDigest: input.payloadDigest,
       ...(input.userId === undefined ? {} : { userId: input.userId }),
-      state: 'sending',
+      state: input.prepareBeforeSend === true ? 'preparing' : 'sending',
       createdAt: input.now,
       updatedAt: input.now,
     });
     return { ok: true, disposition: 'acquired' };
+  }
+
+  async startPreparedDelivery(
+    input: Parameters<OutboundMessageRepository['startPreparedDelivery']>[0]
+  ): ReturnType<OutboundMessageRepository['startPreparedDelivery']> {
+    const existing = this.idempotentDeliveries.get(input.idempotencyKey);
+    if (
+      existing?.state !== 'preparing' ||
+      existing.updatedAt !== input.claimedAt ||
+      existing.userId !== input.userId ||
+      existing.payloadDigest !== input.payloadDigest
+    )
+      return { ok: false, code: 'INVALID_STATE' };
+    this.idempotentDeliveries.set(input.idempotencyKey, {
+      ...existing,
+      state: 'sending',
+      updatedAt: input.now,
+    });
+    return { ok: true, disposition: 'applied' };
   }
 
   async completeIdempotentDelivery(
@@ -4465,6 +4489,7 @@ export class FakeOutboundMessageRepository implements OutboundMessageRepository 
     if (existing.payloadDigest !== input.payloadDigest)
       return { ok: false, code: 'CORRELATED_REPLAY_CONFLICT' };
     if (
+      existing.state === 'preparing' ||
       existing.state === 'retry_ready' ||
       existing.state === 'ambiguous' ||
       existing.state === 'failed'
@@ -4491,6 +4516,7 @@ export class FakeOutboundMessageRepository implements OutboundMessageRepository 
     if (existing.payloadDigest !== input.payloadDigest)
       return { ok: false, code: 'CORRELATED_REPLAY_CONFLICT' };
     if (
+      existing.state === 'preparing' ||
       existing.state === 'retry_ready' ||
       existing.state === 'sent' ||
       existing.state === 'failed'
@@ -4517,6 +4543,12 @@ export class FakeOutboundMessageRepository implements OutboundMessageRepository 
       existing.state === 'retry_ready' ||
       existing.state === 'sent' ||
       existing.state === 'ambiguous'
+    )
+      return { ok: false, code: 'INVALID_STATE' };
+    if (
+      existing.state === 'preparing'
+        ? existing.updatedAt !== input.claimedAt
+        : input.claimedAt !== undefined
     )
       return { ok: false, code: 'INVALID_STATE' };
     if (existing.state === 'failed') {
@@ -4571,6 +4603,7 @@ export class FakeOutboundMessageRepository implements OutboundMessageRepository 
       return Promise.resolve(ok({ status: 'missing' }));
     }
     switch (existing.state) {
+      case 'preparing':
       case 'sending':
       case 'retry_ready':
         return Promise.resolve(ok({ status: 'pending' }));

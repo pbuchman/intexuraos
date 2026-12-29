@@ -2,6 +2,7 @@
  * Tests for Pub/Sub push subscription routes.
  * POST /internal/whatsapp/pubsub/send-message
  */
+import nock from 'nock';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { err, ok } from '@intexuraos/common-core';
 import type { FastifyInstance } from 'fastify';
@@ -4685,25 +4686,47 @@ describe('Pub/Sub Routes', () => {
       });
 
       afterEach(() => {
-        vi.unstubAllGlobals();
+        nock.cleanAll();
         vi.restoreAllMocks();
       });
 
       async function completeTranscript(
         transcript: string,
-        failSecondPart?: () => Response
+        expectedParts: number,
+        failure?: 'rejected' | 'missing ID' | 'provider 5xx' | 'network failure'
       ): Promise<TextRequest[]> {
         const requests: TextRequest[] = [];
-        vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
-          const payload = JSON.parse(String(init.body)) as TextRequest & { status?: string };
-          if (payload.status === 'read') return Response.json({ success: true });
-          requests.push(payload);
-          if (payload.text.body.length > 4096) {
-            return Response.json({ error: { code: 131009 } }, { status: 400 });
+        const graph = nock('https://graph.facebook.com');
+        const path = '/v22.0/123456789012345/messages';
+        for (let index = 1; index <= expectedParts; index++) {
+          const post = graph.post(path, (payload: TextRequest) => {
+            if (payload.text.body.length > 4096) return false;
+            requests.push(payload);
+            return true;
+          });
+          if (index === 2 && failure !== undefined) {
+            switch (failure) {
+              case 'rejected':
+                post.reply(400, { error: { code: 131009, message: 'PRIVATE_GRAPH_RESPONSE' } });
+                break;
+              case 'missing ID':
+                post.reply(200, {});
+                break;
+              case 'provider 5xx':
+                post.reply(503, 'PRIVATE_RESPONSE');
+                break;
+              case 'network failure':
+                post.replyWithError('PRIVATE_TRANSPORT_ERROR');
+                break;
+            }
+          } else {
+            post.reply(200, { messages: [{ id: `wamid.part.${String(index)}` }] });
           }
-          if (requests.length === 2 && failSecondPart !== undefined) return failSecondPart();
-          return Response.json({ messages: [{ id: `wamid.part.${String(requests.length)}` }] });
-        });
+        }
+        if (expectedParts > 0)
+          graph
+            .post(path, (body: { status?: string }) => body.status === 'read')
+            .reply(200, { success: true });
         const body = createPubSubBody({
           type: 'srt.transcription.completed',
           userId: 'user-audio',
@@ -4726,6 +4749,7 @@ describe('Pub/Sub Routes', () => {
         expect(messageRepository.getMessageSync('stored-audio-1')?.transcription?.text).toBe(
           transcript
         );
+        graph.done();
         return requests;
       }
 
@@ -4750,7 +4774,7 @@ describe('Pub/Sub Routes', () => {
           sizes: [4096, 4096, 1],
         },
       ])('delivers and correlates every part for $name', async ({ text, sizes }) => {
-        const requests = await completeTranscript(text);
+        const requests = await completeTranscript(text, sizes.length);
         expect(requests.map((request) => request.text.body.length)).toEqual(sizes);
         expect(requests.map((request) => request.text.body).join('')).toBe(
           `Transcription:\n${text}`
@@ -4774,12 +4798,7 @@ describe('Pub/Sub Routes', () => {
       it('stops after a rejected part and logs one actionable, payload-free failure', async () => {
         const info = vi.spyOn(app.log, 'info');
         const error = vi.spyOn(app.log, 'error');
-        const requests = await completeTranscript('x'.repeat(9000), () =>
-          Response.json(
-            { error: { code: 131009, message: 'PRIVATE_GRAPH_RESPONSE' } },
-            { status: 400 }
-          )
-        );
+        const requests = await completeTranscript('x'.repeat(9000), 2, 'rejected');
         expect(requests).toHaveLength(2);
         expect(outboundMessageRepository.getMessages().map((part) => part.wamid)).toEqual([
           'wamid.part.1',
@@ -4810,22 +4829,12 @@ describe('Pub/Sub Routes', () => {
       });
 
       it.each([
-        { name: 'missing ID', fail: (): Response => Response.json({}), outcome: 'invalid_ack' },
-        {
-          name: 'provider 5xx',
-          fail: (): Response => new Response('PRIVATE_RESPONSE', { status: 503 }),
-          outcome: 'http_error',
-        },
-        {
-          name: 'network failure',
-          fail: (): never => {
-            throw new Error('PRIVATE_TRANSPORT_ERROR');
-          },
-          outcome: 'transport_error',
-        },
-      ])('does not replay an ambiguous POST after $name', async ({ fail, outcome }) => {
+        { name: 'missing ID', outcome: 'invalid_ack' },
+        { name: 'provider 5xx', outcome: 'http_error' },
+        { name: 'network failure', outcome: 'transport_error' },
+      ] as const)('does not replay an ambiguous POST after $name', async ({ name, outcome }) => {
         const error = vi.spyOn(app.log, 'error');
-        const requests = await completeTranscript('x'.repeat(9000), fail);
+        const requests = await completeTranscript('x'.repeat(9000), 2, name);
 
         expect(requests).toHaveLength(2);
         expect(outboundMessageRepository.getMessages()).toHaveLength(1);
@@ -4845,10 +4854,10 @@ describe('Pub/Sub Routes', () => {
       it('stops without resending when provider acceptance cannot be persisted', async () => {
         outboundMessageRepository.setFailIdempotentCompletion(true);
         const ambiguous = vi.spyOn(outboundMessageRepository, 'markIdempotentDeliveryAmbiguous');
-        const first = await completeTranscript('x'.repeat(7079));
+        const first = await completeTranscript('x'.repeat(7079), 1);
         expect(first).toHaveLength(1);
         expect(ambiguous).toHaveBeenCalledTimes(1);
-        expect(await completeTranscript('x'.repeat(7079))).toHaveLength(0);
+        expect(await completeTranscript('x'.repeat(7079), 0)).toHaveLength(0);
         expect(outboundMessageRepository.getMessages()).toHaveLength(0);
       });
     });
@@ -5107,6 +5116,46 @@ describe('Pub/Sub Routes', () => {
           expect(eventPublisher.getIntexMessageIngestEvents()).toHaveLength(1);
         }
       );
+
+      it('does not POST when the send transition is unconfirmed', async () => {
+        vi.spyOn(outboundMessageRepository, 'startPreparedDelivery').mockRejectedValueOnce(
+          new Error('lost response')
+        );
+        expect(await deliver()).toBe(503);
+        expect(whatsappCloudApi.getSentMessages()).toHaveLength(0);
+      });
+
+      it('recovers a committed reservation after losing its acknowledgement', async () => {
+        const reserve =
+          outboundMessageRepository.reserveIdempotentDelivery.bind(outboundMessageRepository);
+        vi.spyOn(outboundMessageRepository, 'reserveIdempotentDelivery').mockImplementationOnce(
+          async (input) => {
+            await reserve(input);
+            throw new Error('lost acknowledgement');
+          }
+        );
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+          expect(await deliver()).toBe(503);
+          expect(await deliver()).toBe(503);
+          expect(eventPublisher.getIntexMessageIngestEvents()).toHaveLength(0);
+          vi.advanceTimersByTime(20 * 60 * 1000);
+          expect(await deliver()).toBe(200);
+          expect(await deliver()).toBe(200);
+          expect(messageRepository.getMessageSync('stored-audio-1')?.transcription?.text).toBe(
+            transcript
+          );
+          expect(eventPublisher.getIntexMessageIngestEvents().map((event) => event.text)).toEqual([
+            transcript,
+          ]);
+          expect(whatsappCloudApi.getSentMessages().map((part) => part.message)).toEqual([
+            'Transcription:\n' + transcript.slice(0, 4081),
+            transcript.slice(4081),
+          ]);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
 
       it('retries only the exact receipt transaction after losing a commit acknowledgement', async () => {
         const complete =

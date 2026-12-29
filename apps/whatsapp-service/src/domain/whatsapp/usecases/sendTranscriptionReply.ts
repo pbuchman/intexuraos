@@ -126,6 +126,7 @@ async function reservePart(
     userId: string;
     now: string;
     expiresAt: number;
+    prepareBeforeSend: boolean;
   }
 ): Promise<IdempotentDeliveryReserveResult> {
   const reserved = await receipts.reserveIdempotentDelivery(claim).catch(persistenceFailure);
@@ -187,6 +188,7 @@ export async function sendTranscriptionReply(input: TranscriptionReplyInput): Pr
       ...key,
       userId: message.userId,
       now: now.toISOString(),
+      prepareBeforeSend: true,
       expiresAt,
     });
     if (!reservation.ok) {
@@ -205,6 +207,7 @@ export async function sendTranscriptionReply(input: TranscriptionReplyInput): Pr
           .markIdempotentDeliveryFailed({
             ...key,
             now: new Date().toISOString(),
+            claimedAt: now.toISOString(),
             failureCode: TRANSCRIPTION_PREPARATION_FAILED,
           })
           .catch(persistenceFailure);
@@ -214,6 +217,17 @@ export async function sendTranscriptionReply(input: TranscriptionReplyInput): Pr
         return prepared;
       }
     }
+
+    // Only the current preparation lease may cross the irreversible POST boundary.
+    const sending = await receipts
+      .startPreparedDelivery({
+        ...key,
+        userId: message.userId,
+        claimedAt: now.toISOString(),
+        now: new Date().toISOString(),
+      })
+      .catch(persistenceFailure);
+    if (!sending.ok) return 'retry';
 
     const started = performance.now();
     const result = await whatsappCloudApi

@@ -51,7 +51,7 @@ type UserBoundOutboundDeliveryReceipt =
       idempotencyKeyDigest: string;
       userIdDigest: string;
       payloadDigest: string;
-      state: 'sending' | 'retry_ready' | 'ambiguous';
+      state: 'preparing' | 'sending' | 'retry_ready' | 'ambiguous';
       createdAt: string;
       updatedAt: string;
       expiresAt: number;
@@ -165,7 +165,11 @@ export function createOutboundMessageRepository(): OutboundMessageRepository {
     },
 
     async reserveIdempotentDelivery(input): Promise<IdempotentDeliveryReserveResult> {
-      if (!isValidReservationInput(input)) return { ok: false, code: 'INVALID_INPUT' };
+      if (
+        !isValidReservationInput(input) ||
+        (input.prepareBeforeSend === true && input.userId === undefined)
+      )
+        return { ok: false, code: 'INVALID_INPUT' };
       const idempotencyKeyDigest = sha256(input.idempotencyKey);
       const ref = db.collection(OUTBOUND_DELIVERY_RECEIPTS_COLLECTION).doc(idempotencyKeyDigest);
       try {
@@ -184,10 +188,15 @@ export function createOutboundMessageRepository(): OutboundMessageRepository {
                 ok: false as const,
                 code: 'CORRELATED_REPLAY_CONFLICT' as const,
               };
-            if (existing.state === 'retry_ready') {
+            if (
+              existing.state === 'retry_ready' ||
+              (existing.state === 'preparing' &&
+                input.prepareBeforeSend === true &&
+                isPastSendingRecoveryDeadline(existing.updatedAt, input.now))
+            ) {
               transaction.set(ref, {
                 ...existing,
-                state: 'sending',
+                state: input.prepareBeforeSend === true ? 'preparing' : 'sending',
                 updatedAt: input.now,
               });
               return { ok: true as const, disposition: 'acquired' as const };
@@ -235,7 +244,7 @@ export function createOutboundMessageRepository(): OutboundMessageRepository {
                   idempotencyKeyDigest,
                   userIdDigest: sha256(input.userId),
                   payloadDigest: input.payloadDigest,
-                  state: 'sending',
+                  state: input.prepareBeforeSend === true ? 'preparing' : 'sending',
                   createdAt: input.now,
                   updatedAt: input.now,
                   expiresAt: input.expiresAt,
@@ -243,6 +252,32 @@ export function createOutboundMessageRepository(): OutboundMessageRepository {
           transaction.set(ref, receipt);
           return { ok: true as const, disposition: 'acquired' as const };
         });
+      } catch {
+        return { ok: false, code: 'PERSISTENCE_ERROR' };
+      }
+    },
+
+    async startPreparedDelivery(input): Promise<IdempotentDeliveryMutationResult> {
+      const digest = sha256(input.idempotencyKey);
+      const ref = db.collection(OUTBOUND_DELIVERY_RECEIPTS_COLLECTION).doc(digest);
+      try {
+        return await db.runTransaction(
+          async (transaction): Promise<IdempotentDeliveryMutationResult> => {
+            const receipt = parseDeliveryReceipt((await transaction.get(ref)).data());
+            // Reclaim advances updatedAt by at least one lease period, fencing stale workers.
+            if (
+              receipt?.state !== 'preparing' ||
+              receipt.updatedAt !== input.claimedAt ||
+              receipt.idempotencyKeyDigest !== digest ||
+              receipt.userIdDigest !== sha256(input.userId) ||
+              receipt.payloadDigest !== input.payloadDigest ||
+              !isIsoTimestamp(input.now)
+            )
+              return { ok: false, code: 'INVALID_STATE' };
+            transaction.set(ref, { ...receipt, state: 'sending', updatedAt: input.now });
+            return { ok: true, disposition: 'applied' };
+          }
+        );
       } catch {
         return { ok: false, code: 'PERSISTENCE_ERROR' };
       }
@@ -320,6 +355,7 @@ export function createOutboundMessageRepository(): OutboundMessageRepository {
               code: 'CORRELATED_REPLAY_CONFLICT' as const,
             };
           if (
+            existing.state === 'preparing' ||
             existing.state === 'retry_ready' ||
             existing.state === 'sent' ||
             existing.state === 'failed'
@@ -364,6 +400,9 @@ export function createOutboundMessageRepository(): OutboundMessageRepository {
           }
           if (
             existing.version !== 2 ||
+            (existing.state === 'preparing'
+              ? existing.updatedAt !== input.claimedAt
+              : input.claimedAt !== undefined) ||
             existing.state === 'retry_ready' ||
             existing.state === 'sent' ||
             existing.state === 'ambiguous'
@@ -462,6 +501,7 @@ export function createOutboundMessageRepository(): OutboundMessageRepository {
           return ok({ status: 'missing' as const });
         }
         switch (receipt.state) {
+          case 'preparing':
           case 'sending':
           case 'retry_ready':
             return ok({ status: 'pending' as const });
@@ -526,12 +566,13 @@ function parseDeliveryReceipt(value: unknown): OutboundDeliveryReceipt | null {
   const state = record['state'];
   if (
     (version !== 1 && version !== 2) ||
-    (state !== 'sending' &&
+    (state !== 'preparing' &&
+      state !== 'sending' &&
       state !== 'retry_ready' &&
       state !== 'sent' &&
       state !== 'ambiguous' &&
       state !== 'failed') ||
-    (version === 1 && (state === 'retry_ready' || state === 'failed'))
+    (version === 1 && (state === 'preparing' || state === 'retry_ready' || state === 'failed'))
   ) {
     return null;
   }
