@@ -474,7 +474,7 @@ describe('taskDispatcherImpl', () => {
   });
 
   describe('dispatch includes Sentry issue context when provided', () => {
-    it('sends sentryIssue in the dispatch request body', async () => {
+    it('sends the original task ID and issue together on a Sentry retry', async () => {
       const probeAllWorkers = deps.workerHealthProbe.probeAllWorkers as ReturnType<typeof vi.fn>;
       probeAllWorkers.mockResolvedValueOnce({
         'default': {
@@ -513,6 +513,7 @@ describe('taskDispatcherImpl', () => {
       const result = await service.dispatch({
         ownerId: 'test-owner',
         taskId: 'task-sentry-context',
+        retriedFrom: 'task-original-sentry',
         prompt: 'Fix Sentry issue',
         systemPromptHash: 'hash-123',
         repository: 'test/repo',
@@ -538,6 +539,7 @@ describe('taskDispatcherImpl', () => {
       expect(result.ok).toBe(true);
       expect(capturedBody).toBeDefined();
       expect(capturedBody?.['sentryIssue']).toEqual(sentryIssue);
+      expect(capturedBody?.['retriedFrom']).toBe('task-original-sentry');
     });
   });
 

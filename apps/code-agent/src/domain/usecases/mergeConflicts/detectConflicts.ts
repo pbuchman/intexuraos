@@ -15,7 +15,7 @@ import type { GitHubPRSummaryRepository } from '../../repositories/gitHubPRSumma
 import { EMPTY_RECONCILE_RESULT, type ReconcileResult } from '../../services/mergeConflictDetector.js';
 import { resolveLoginForTaskCreation } from '../../services/gitHubDispatchService.js';
 import { parseOwnerRepo } from '../../utils/parseOwnerRepo.js';
-import { fetchGitHubToken } from '../../utils/gitHubTokenResolver.js';
+import { createUsernameLookup } from './usernameLookup.js';
 import {
   buildInitialWorkflowResult,
   executeConflictWorkflow,
@@ -39,6 +39,8 @@ export interface AccessContextDeps {
   userServiceClient: UserServiceClient;
   gitHubPREventRepo: Pick<GitHubPREventRepository, 'findByPullRequest'>;
   allowedBots: Set<string>;
+  sleep?: (ms: number) => Promise<void>;
+  lookupUsername?: UserServiceClient['resolveGitHubUsername'];
 }
 
 export interface DetectConflictDeps extends ResolveConflictDeps, AccessContextDeps {
@@ -47,7 +49,6 @@ export interface DetectConflictDeps extends ResolveConflictDeps, AccessContextDe
     'getPullRequestDetails' | 'postPRComment' | 'updateIssueComment' | 'listAllOpenPullRequests'
   >;
   gitHubPRSummaryRepo: GitHubPRSummaryRepository;
-  sleep?: (ms: number) => Promise<void>;
   mergeabilityRetries?: number;
   retryDelayMs?: number;
 }
@@ -158,18 +159,11 @@ export async function upsertSummary(
   }
 }
 
-async function resolveUserIdFromGitHubLogin(
-  userServiceClient: UserServiceClient,
-  gitHubLogin: string,
-  logger: Logger
-): Promise<string | null> {
-  const userResult = await userServiceClient.resolveGitHubUsername(gitHubLogin);
-  if (!userResult.ok) {
-    logger.warn({ error: userResult.error, gitHubLogin }, 'Failed to resolve GitHub username for conflict detection');
-    return null;
-  }
-
-  return userResult.value?.userId ?? null;
+export function withUsernameLookup(deps: DetectConflictDeps, logger: Logger): DetectConflictDeps {
+  return {
+    ...deps,
+    lookupUsername: createUsernameLookup(deps.userServiceClient, deps.sleep ?? defaultSleep, logger),
+  };
 }
 
 function findOpenedPRAuthorLogin(events: GitHubPREvent[]): string | null {
@@ -186,24 +180,47 @@ export async function resolveGitHubAccessContext(
   summary: GitHubPRSummary,
   logger: Logger
 ): Promise<GitHubAccessContext | null> {
+  const context = await resolveSummaryAccess(deps, summary, logger);
+  return context === 'unavailable' ? null : context;
+}
+
+type AccessResolution = GitHubAccessContext | null | 'unavailable';
+
+// Unlike best-effort token consumers, conflict detection must not switch
+// owners or consume a pending transition when the service cannot be reached.
+async function resolveUserAccess(
+  client: UserServiceClient,
+  userId: string,
+  logger: Logger
+): Promise<AccessResolution> {
+  const token = await client.getOAuthToken(userId, 'github');
+  if (token.ok) return { userId, token: token.value.accessToken };
+  if (token.error.code === 'CONNECTION_NOT_FOUND') return null;
+  logger.info({ code: token.error.code }, 'Deferring conflict check after GitHub token lookup failed');
+  return 'unavailable';
+}
+
+async function resolveSummaryAccess(
+  deps: AccessContextDeps,
+  summary: GitHubPRSummary,
+  logger: Logger
+): Promise<AccessResolution> {
   const managedOwnerUserId = summary.managedConflictTaskOwnerUserId;
   if (managedOwnerUserId !== null) {
-    const managedToken = await fetchGitHubToken(deps.userServiceClient, managedOwnerUserId, logger);
-    if (managedToken !== null) {
-      return { userId: managedOwnerUserId, token: managedToken };
-    }
+    const managed = await resolveUserAccess(deps.userServiceClient, managedOwnerUserId, logger);
+    if (managed !== null) return managed;
   }
 
-  if (summary.authorLogin !== null) {
-    const resolvedAuthorLogin = resolveLoginForTaskCreation(
-      summary.authorLogin, summary.repository, deps.allowedBots
-    );
-    const authorUserId = await resolveUserIdFromGitHubLogin(deps.userServiceClient, resolvedAuthorLogin, logger);
-    if (authorUserId !== null) {
-      const authorToken = await fetchGitHubToken(deps.userServiceClient, authorUserId, logger);
-      if (authorToken !== null) {
-        return { userId: authorUserId, token: authorToken };
-      }
+  const lookup = deps.lookupUsername ??
+    createUsernameLookup(deps.userServiceClient, deps.sleep ?? defaultSleep, logger);
+  const resolvedAuthorLogin = summary.authorLogin === null ? null :
+    resolveLoginForTaskCreation(summary.authorLogin, summary.repository, deps.allowedBots);
+  if (resolvedAuthorLogin !== null) {
+    const author = await lookup(resolvedAuthorLogin);
+    if (!author.ok) return 'unavailable';
+    if (author.value !== null) {
+      const access = await resolveUserAccess(deps.userServiceClient, author.value.userId, logger);
+      if (access !== null) return access;
     }
   }
 
@@ -213,7 +230,7 @@ export async function resolveGitHubAccessContext(
       { error: eventsResult.error, repository: summary.repository, prNumber: summary.pullRequestNumber },
       'Failed to load PR events for conflict detection'
     );
-    return null;
+    return 'unavailable';
   }
 
   const fallbackLogin = findOpenedPRAuthorLogin(eventsResult.value);
@@ -224,17 +241,11 @@ export async function resolveGitHubAccessContext(
   const resolvedFallbackLogin = resolveLoginForTaskCreation(
     fallbackLogin, summary.repository, deps.allowedBots
   );
-  const fallbackUserId = await resolveUserIdFromGitHubLogin(deps.userServiceClient, resolvedFallbackLogin, logger);
-  if (fallbackUserId === null) {
-    return null;
-  }
-
-  const fallbackToken = await fetchGitHubToken(deps.userServiceClient, fallbackUserId, logger);
-  if (fallbackToken === null) {
-    return null;
-  }
-
-  return { userId: fallbackUserId, token: fallbackToken };
+  if (resolvedFallbackLogin === resolvedAuthorLogin) return null;
+  const fallback = await lookup(resolvedFallbackLogin);
+  if (!fallback.ok) return 'unavailable';
+  if (fallback.value === null) return null;
+  return await resolveUserAccess(deps.userServiceClient, fallback.value.userId, logger);
 }
 
 function resolveConflictEpisodeStartedAt(
@@ -333,18 +344,15 @@ export async function handleMergeConflictTransition(
     return { mergeConflictRefreshed: 1, conflictWorkflowsTriggered: 0 };
   }
 
-  const summaryAccessContext = await resolveGitHubAccessContext(
-    {
-      userServiceClient: deps.userServiceClient,
-      gitHubPREventRepo: deps.gitHubPREventRepo,
-      allowedBots: deps.allowedBots,
-    },
-    existingSummary,
-    logger
-  );
+  const summaryAccessContext = await resolveSummaryAccess(deps, existingSummary, logger);
+  if (summaryAccessContext === 'unavailable') {
+    // Keep the previous status. Otherwise the next sweep sees no transition
+    // and never runs the conflict or resolution workflow after recovery.
+    return { mergeConflictRefreshed: 0, conflictWorkflowsTriggered: 0 };
+  }
 
   if (summaryAccessContext === null) {
-    logger.warn(
+    logger.info(
       { repository, prNumber: existingSummary.pullRequestNumber, newStatus },
       'Skipping conflict workflow in reconcile — no per-summary OAuth user'
     );
@@ -424,15 +432,8 @@ export async function detectConflictForPushedPR(
   parsedRepository: ParsedRepository,
   existingSummary: GitHubPRSummary
 ): Promise<ProcessingOutcome> {
-  const accessContext = await resolveGitHubAccessContext(
-    {
-      userServiceClient: deps.userServiceClient,
-      gitHubPREventRepo: deps.gitHubPREventRepo,
-      allowedBots: deps.allowedBots,
-    },
-    existingSummary,
-    logger
-  );
+  const accessContext = await resolveSummaryAccess(deps, existingSummary, logger);
+  if (accessContext === 'unavailable') return 'skipped';
   if (accessContext === null) {
     logger.info(
       { repository: existingSummary.repository, prNumber: existingSummary.pullRequestNumber },
@@ -702,6 +703,7 @@ async function reconcileSummary(
   });
   counters.mergeConflictRefreshed += transitionResult.mergeConflictRefreshed;
   counters.conflictWorkflowsTriggered += transitionResult.conflictWorkflowsTriggered;
+  if (transitionResult.mergeConflictRefreshed === 0) counters.skipped++;
 }
 
 export async function reconcilePRSummaries(
@@ -745,11 +747,7 @@ export async function reconcilePRSummaries(
   );
 
   const byRepo = groupSummariesByRepository(summaries);
-  const accessDeps: AccessContextDeps = {
-    userServiceClient: deps.userServiceClient,
-    gitHubPREventRepo: deps.gitHubPREventRepo,
-    allowedBots: deps.allowedBots,
-  };
+  const sweepDeps = withUsernameLookup(deps, logger);
 
   for (const [repository, repoSummaries] of byRepo) {
     const parsedRepository = parseOwnerRepo(repository);
@@ -758,7 +756,7 @@ export async function reconcilePRSummaries(
       continue;
     }
 
-    const accessContext = await resolveAccessContextForRepo(accessDeps, repoSummaries, logger);
+    const accessContext = await resolveAccessContextForRepo(sweepDeps, repoSummaries, logger);
     if (accessContext === null) {
       logger.info(
         { repository, count: repoSummaries.length },
@@ -789,7 +787,7 @@ export async function reconcilePRSummaries(
     for (const existingSummary of repoSummaries) {
       try {
         await reconcileSummary(
-          deps,
+          sweepDeps,
           logger,
           repository,
           parsedRepository,

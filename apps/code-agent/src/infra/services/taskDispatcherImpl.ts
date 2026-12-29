@@ -103,6 +103,7 @@ interface WorkerTaskRequest {
   hasChildren: boolean;
   linearIssueId?: string;
   traceId?: string;
+  retriedFrom?: string;
   agentType?: AgentType;
   sentryIssue?: SentryIssueTaskContext;
   executionMemoryContext?: ExecutionMemoryPromptContext;
@@ -169,6 +170,9 @@ class TaskDispatcherImpl implements TaskDispatcherService {
     // Only add traceId if provided
     if (request.traceId !== undefined) {
       taskRequest.traceId = request.traceId;
+    }
+    if (request.retriedFrom !== undefined) {
+      taskRequest.retriedFrom = request.retriedFrom;
     }
     if (request.agentType !== undefined) {
       taskRequest.agentType = request.agentType;

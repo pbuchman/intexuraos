@@ -11,11 +11,13 @@ import type {
   WhatsAppMessageDigestTemplate,
   WhatsAppMessageSender,
 } from '../../domain/whatsapp/index.js';
-import { WHATSAPP_MESSAGE_SEND_TIMEOUT_MS } from '../../domain/whatsapp/ports/messageSender.js';
+import {
+  WHATSAPP_MESSAGE_SEND_TIMEOUT_MS,
+  WHATSAPP_TEXT_BODY_MAX_LENGTH,
+} from '../../domain/whatsapp/ports/messageSender.js';
 import type { WhatsAppError } from '../../domain/whatsapp/models/error.js';
 
 const WHATSAPP_API_BASE = 'https://graph.facebook.com/v22.0';
-const MAX_TEXT_BODY_LENGTH = 4096;
 const MESSAGE_DIGEST_TEMPLATE_V1_NAME = 'intexuraos_message_digest_v1';
 const MESSAGE_DIGEST_TEMPLATE_V1_LANGUAGE = 'en_US';
 const MESSAGE_DIGEST_TEMPLATE_V2_NAME = 'intexuraos_message_digest_v4';
@@ -190,7 +192,12 @@ export class WhatsAppCloudApiSender implements WhatsAppMessageSender {
     phoneNumber: string,
     message: string
   ): Promise<Result<{ wamid: string }, WhatsAppError>> {
-    const truncatedMessage = truncateBody(message, MAX_TEXT_BODY_LENGTH, 'text', phoneNumber);
+    const truncatedMessage = truncateBody(
+      message,
+      WHATSAPP_TEXT_BODY_MAX_LENGTH,
+      'text',
+      phoneNumber
+    );
     return await this.sendRequest(phoneNumber, {
       type: 'text',
       text: { preview_url: false, body: truncatedMessage },

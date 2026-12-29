@@ -618,14 +618,19 @@ describe('retryTask use case', () => {
         eventId: 'b493ff643e7e4856adbad08d108ba8b4',
         receivedAt: '2026-08-11T12:34:56.000Z',
       };
-      const mockTask = createMockTask({ completedAt: sixMinutesAgo, sentryIssue });
+      const mockTask = createMockTask({
+        completedAt: sixMinutesAgo,
+        agentType: 'sentry',
+        error: { code: 'SENTRY_EVIDENCE_UNAVAILABLE', message: 'Missing HTTP status' },
+        sentryIssue,
+      });
       mockCodeTaskRepo.findByIdForUser.mockResolvedValue(ok(mockTask));
 
       const result = await retryTask(createDeps(), { originalTaskId, userId });
 
       expect(result.ok).toBe(true);
       expect(mockCodeTaskRepo.create).toHaveBeenCalledWith(
-        expect.objectContaining({ sentryIssue })
+        expect.objectContaining({ agentType: 'sentry', sentryIssue, retriedFrom: originalTaskId })
       );
       expect(mockCodeTaskRepo.create.mock.calls[0]?.[0]?.sentryIssue).toEqual(sentryIssue);
     });

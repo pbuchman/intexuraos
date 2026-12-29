@@ -13,14 +13,12 @@ import type {
   ConversationAssistantPreparationRequestedEvent,
   ConversationAssistantContextAttachmentPreparationRequestedEvent,
   ExtractLinkPreviewsEvent,
-  IntexMessageSourceType,
   MessageDigestDeliveryAuthorizationClient,
   MediaCleanupEvent,
   PrivateWhatsAppTranscriptionState,
   PrivateWhatsAppErasureWorkItem,
   SendMessageEvent,
   TranscriptionCompletedEvent,
-  TranscriptionState,
   WhatsAppMessage,
   WhatsAppMessageDigestTemplate,
   WebhookProcessEvent,
@@ -42,6 +40,7 @@ import type { ConversationAssistantDeps } from '../domain/conversation-assistant
 import { adaptConversationAssistantPreparationPublication } from '../domain/conversation-assistant/preparationPublisherAdapter.js';
 import { prepareConversationAssistantContextAttachment } from '../domain/conversation-assistant/contextAttachmentUseCases.js';
 import { processPrivateWhatsAppErasureBatch } from '../domain/whatsapp/usecases/privateWhatsAppErasure.js';
+import { sendTranscriptionReply } from '../domain/whatsapp/usecases/sendTranscriptionReply.js';
 
 interface PubSubPushMessage {
   message: {
@@ -312,83 +311,6 @@ function sortValue(value: unknown): unknown {
   );
 }
 
-const TRANSCRIPTION_FAILURE_REPLY =
-  'I could not transcribe this voice message. Please try again or send text.';
-
-function getTranscriptSourceType(
-  eventData: TranscriptionCompletedEvent,
-  message: WhatsAppMessage
-): IntexMessageSourceType {
-  const mediaKind = eventData.mediaKind ?? (message.mediaType === 'video' ? 'video' : 'audio');
-  return mediaKind === 'video' ? 'whatsapp_video_transcript' : 'whatsapp_audio_transcript';
-}
-
-function formatTranscriptionReply(transcript: string): string {
-  return `Transcription:\n${transcript}`;
-}
-
-async function sendTranscriptionReplyIfPossible(
-  message: WhatsAppMessage,
-  text: string,
-  correlationId: string,
-  request: FastifyRequest
-): Promise<void> {
-  const phoneNumberId = message.metadata?.phoneNumberId;
-  if (phoneNumberId === undefined || phoneNumberId.trim() === '') {
-    request.log.info(
-      { userId: message.userId, messageId: message.id },
-      'Skipping transcription reply because phoneNumberId metadata is missing'
-    );
-    return;
-  }
-
-  const { whatsappCloudApi, outboundMessageRepository } = getServices();
-  const sendResult = await whatsappCloudApi.sendMessage(
-    phoneNumberId,
-    message.fromNumber,
-    text,
-    message.waMessageId
-  );
-
-  if (!sendResult.ok) {
-    request.log.error(
-      {
-        userId: message.userId,
-        messageId: message.id,
-        waMessageId: message.waMessageId,
-        error: sendResult.error.message,
-      },
-      'Failed to send transcription reply'
-    );
-    return;
-  }
-
-  const now = new Date();
-  const ttlDays = 7;
-  const expiresAt = Math.floor((now.getTime() + ttlDays * 24 * 60 * 60 * 1000) / 1000);
-  const saveResult = await outboundMessageRepository.save({
-    wamid: sendResult.value.messageId,
-    correlationId,
-    userId: message.userId,
-    messageText: text,
-    sentAt: now.toISOString(),
-    expiresAt,
-  });
-
-  if (!saveResult.ok) {
-    request.log.warn(
-      {
-        userId: message.userId,
-        messageId: message.id,
-        waMessageId: message.waMessageId,
-        outboundWamid: sendResult.value.messageId,
-        error: saveResult.error.message,
-      },
-      'Failed to save transcription reply for reply correlation'
-    );
-  }
-}
-
 async function showAgentTypingAfterTranscription(
   message: WhatsAppMessage,
   request: FastifyRequest
@@ -402,12 +324,7 @@ async function showAgentTypingAfterTranscription(
   );
   if (!result.ok) {
     request.log.error(
-      {
-        userId: message.userId,
-        messageId: message.id,
-        waMessageId: message.waMessageId,
-        error: result.error.message,
-      },
+      { code: result.error.code },
       'Failed to show typing indicator after transcription'
     );
   }
@@ -1496,9 +1413,11 @@ export function createPubsubRoutes(): FastifyPluginCallback {
         },
       },
       async (request: FastifyRequest, reply: FastifyReply) => {
+        // The push subscription allows 120s. Leave room for one provider call and its receipt.
+        const startBefore = Date.now() + 120_000 - WHATSAPP_MESSAGE_SEND_TIMEOUT_MS - 10_000;
         logIncomingRequest(request, {
           message: 'Received request to /internal/whatsapp/pubsub/transcription-completed',
-          bodyPreviewLength: 200,
+          bodyPreviewLength: 0,
         });
 
         const fromHeader = request.headers.from;
@@ -1705,83 +1624,28 @@ export function createPubsubRoutes(): FastifyPluginCallback {
             'Completed transcription is missing transcript'
           );
         }
-        const completedTranscriptText = completedTranscript ?? '';
-
-        const transcription: TranscriptionState =
-          eventData.status === 'completed'
-            ? {
-                status: 'completed',
-                jobId: eventData.jobId,
-                text: completedTranscriptText,
-                ...(eventData.summary !== undefined ? { summary: eventData.summary } : {}),
-                completedAt: eventData.timestamp,
-              }
-            : {
-                status: 'failed',
-                jobId: eventData.jobId,
-                error: {
-                  code: 'TRANSCRIPTION_FAILED',
-                  message: eventData.error ?? 'Transcription failed',
-                },
-                completedAt: eventData.timestamp,
-              };
-
-        const updateResult = await messageRepository.updateTranscription(
-          eventData.userId,
-          eventData.messageId,
-          transcription
-        );
-
-        if (!updateResult.ok) {
-          request.log.error(
-            {
-              userId: eventData.userId,
-              messageId: eventData.messageId,
-              error: updateResult.error.message,
-            },
-            'Failed to update audio message transcription'
-          );
+        const delivery = await sendTranscriptionReply({
+          message,
+          event: eventData,
+          transcript: completedTranscript,
+          startBefore,
+          messageRepository,
+          eventPublisher,
+          whatsappCloudApi: services.whatsappCloudApi,
+          outboundMessageRepository: services.outboundMessageRepository,
+          logger: request.log,
+        });
+        if (delivery === 'update_failed') {
           return await reply.fail('INTERNAL_ERROR', 'Failed to update transcription');
         }
-
-        if (eventData.status === 'completed') {
-          const ingestPublishResult = await eventPublisher.publishIntexMessageIngest({
-            type: 'intex.message.ingest',
-            userId: eventData.userId,
-            messageId: message.waMessageId,
-            sourceType: getTranscriptSourceType(eventData, message),
-            text: completedTranscriptText,
-            whatsappSender: message.fromNumber,
-            timestamp: eventData.timestamp,
-          });
-
-          if (!ingestPublishResult.ok) {
-            request.log.error(
-              {
-                userId: eventData.userId,
-                messageId: eventData.messageId,
-                waMessageId: message.waMessageId,
-                error: ingestPublishResult.error.message,
-              },
-              'Failed to publish completed audio transcript to Intex'
-            );
-            return await reply.fail('INTERNAL_ERROR', 'Failed to publish transcript to Intex');
-          }
-
-          await sendTranscriptionReplyIfPossible(
-            message,
-            formatTranscriptionReply(completedTranscriptText),
-            `transcription:${eventData.messageId}:${eventData.jobId}`,
-            request
-          );
+        if (delivery === 'ingest_failed') {
+          return await reply.fail('INTERNAL_ERROR', 'Failed to publish transcript to Intex');
+        }
+        if (delivery === 'retry') {
+          return await reply.fail('SERVICE_UNAVAILABLE', 'Transcription reply pending');
+        }
+        if (delivery === 'handled' && eventData.status === 'completed' && Date.now() < startBefore) {
           await showAgentTypingAfterTranscription(message, request);
-        } else {
-          await sendTranscriptionReplyIfPossible(
-            message,
-            TRANSCRIPTION_FAILURE_REPLY,
-            `transcription:${eventData.messageId}:${eventData.jobId}`,
-            request
-          );
         }
 
         request.log.info(

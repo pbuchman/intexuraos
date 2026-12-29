@@ -22,7 +22,7 @@ describe('sentryPrompt evidence provider routing', () => {
     expect(prompt).toContain('Do not query any evidence MCP');
     expect(prompt).not.toContain('SENTRY_AUTH_TOKEN');
     expect(prompt).not.toContain('Use only the `sentry` MCP for this task.');
-    expect(prompt).not.toContain('Use only the `error_hub` MCP for this task.');
+    expect(prompt).not.toContain('Use only the `error_hub` MCP for SentryBox evidence.');
   });
 
   it('selects only the Error Hub MCP when the issue URL matches the configured host', () => {
@@ -33,12 +33,18 @@ describe('sentryPrompt evidence provider routing', () => {
     );
 
     expect(prompt).toContain('Selected evidence MCP: `error_hub`');
-    expect(prompt).toContain('Use only the `error_hub` MCP for this task.');
+    expect(prompt).toContain('Use only the `error_hub` MCP for SentryBox evidence.');
+    expect(prompt).toContain('Use Linear MCP for the routed issue and gh for pull requests.');
     expect(prompt).not.toContain('Use only the `sentry` MCP for this task.');
     expect(prompt).toContain('SENTRY_EVIDENCE_UNAVAILABLE:');
     expect(prompt).toContain('get_issue_details');
     expect(prompt).toContain('search_issue_events');
     expect(prompt).toContain('linear.attempt_count');
+    expect(prompt).toContain('github.attempt_N');
+    expect(prompt).toContain('whatsapp.provider_code');
+    expect(prompt).toContain('whatsapp.part_length');
+    expect(prompt).toContain('Never replay a production write');
+    expect(prompt).not.toContain('### Verify a prior fix');
     expect(prompt).toContain('state the confirmed operation');
     expect(prompt).toContain('Distinguish tool access failure from an accessible event');
     expect(prompt).toContain('Do not claim later synchronization recovery without evidence');
@@ -48,6 +54,39 @@ describe('sentryPrompt evidence provider routing', () => {
     expect(prompt).toContain('### SentryBox Issue Context');
     expect(prompt).toContain('Fetch current SentryBox issue details');
     expect(prompt).toContain('- SentryBox:');
+  });
+
+  it('requires an independently reproduced, issue-specific change for a retry', () => {
+    process.env['INTEXURAOS_ERROR_HUB_HOST'] = 'home-dev.example.ts.net:8443';
+    const params = buildParams(
+      'https://home-dev.example.ts.net:8443/organizations/intexuraos/issues/1042/'
+    );
+    const prompt = sentryPrompt.build({ ...params, isRetry: true });
+
+    expect(prompt).toContain('### Verify a prior fix');
+    expect(prompt).toContain('same repository');
+    expect(prompt).toContain('exact Linear identifier');
+    expect(prompt).toContain('affected release');
+    expect(prompt).toContain('regression test');
+    expect(prompt).toContain('verified earlier code change and PR');
+    expect(prompt).toContain('exact SentryBox projectSlug/issueId');
+    expect(prompt).toContain('Do NOT complete successfully without code changes and a GitHub PR.');
+    expect(prompt).toContain('SENTRY_EVIDENCE_UNAVAILABLE:');
+  });
+
+  it.each([
+    'https://untrusted.example.test/organizations/intexuraos/issues/1042/',
+    'http://home-dev.example.ts.net:8443/organizations/intexuraos/issues/1042/',
+    'https://other@home-dev.example.ts.net:8443/organizations/intexuraos/issues/1042/',
+  ])('does not offer prior fix verification for an untrusted URL %s', (url) => {
+    process.env['INTEXURAOS_ERROR_HUB_HOST'] = 'home-dev.example.ts.net:8443';
+    const prompt = sentryPrompt.build({
+      ...buildParams(url),
+      isRetry: true,
+    });
+
+    expect(prompt).toContain('SENTRY_EVIDENCE_UNAVAILABLE: provider mismatch');
+    expect(prompt).not.toContain('### Verify a prior fix');
   });
 
   it('does not route an unknown non-Sentry host to either MCP', () => {

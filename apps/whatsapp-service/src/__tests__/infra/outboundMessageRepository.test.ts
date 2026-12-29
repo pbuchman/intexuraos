@@ -402,6 +402,36 @@ describe('outboundMessageRepository', () => {
     });
 
     it.each([
+      {
+        key: `transcription:${'a'.repeat(64)}:0`,
+        failureCode: 'TRANSCRIPTION_PREPARATION_FAILED',
+        allowed: true,
+      },
+      {
+        key: `transcription:${'a'.repeat(64)}:1`,
+        failureCode: 'TRANSCRIPTION_PREPARATION_FAILED',
+        allowed: false,
+      },
+      {
+        key: `transcription:${'a'.repeat(64)}:0`,
+        failureCode: 'PROVIDER_REJECTED',
+        allowed: false,
+      },
+      { key: 'other:delivery', failureCode: 'TRANSCRIPTION_PREPARATION_FAILED', allowed: false },
+    ])(
+      'scopes pre-send transcription retries to the first part ($key, $failureCode)',
+      async ({ key, failureCode, allowed }) => {
+        const request = { idempotencyKey: key, payloadDigest, now, userId: 'owner' };
+        await repository.reserveIdempotentDelivery({ ...request, expiresAt: 1_800_000_000 });
+        await repository.markIdempotentDeliveryFailed({ ...request, failureCode });
+        const authorization = await repository.authorizeIdempotentDeliveryRetry(request);
+        expect(authorization).toEqual(
+          allowed ? { ok: true, disposition: 'applied' } : { ok: false, code: 'INVALID_STATE' }
+        );
+      }
+    );
+
+    it.each([
       'MAPPING_MISSING',
       'DISCONNECTED',
       'DELIVERY_DISABLED',

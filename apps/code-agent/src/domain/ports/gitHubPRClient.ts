@@ -46,6 +46,7 @@ export interface GitHubPullRequestDetails {
   title: string;
   body: string | null;
   state: 'open' | 'closed';
+  mergedAt?: Date;
   authorLogin: string;
   baseBranch: string;
   headBranch: string;

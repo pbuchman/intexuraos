@@ -79,7 +79,7 @@ describe('WhatsAppClient', () => {
     it('returns error on HTTP 400', async () => {
       nock(GRAPH_API_BASE)
         .post(`/v22.0/${PHONE_NUMBER_ID}/messages`)
-        .reply(400, { error: { message: 'Invalid phone number' } });
+        .reply(400, { error: { code: 131009, message: 'PRIVATE_GRAPH_ERROR' } });
 
       const client = createWhatsAppClient(config);
       const result = await client.sendTextMessage({
@@ -92,7 +92,32 @@ describe('WhatsAppClient', () => {
         expect(result.error.code).toBe('API_ERROR');
         expect(result.error.message).toContain('400');
         expect(result.error.statusCode).toBe(400);
+        expect(result.error.providerCode).toBe(131009);
+        expect(JSON.stringify(result.error)).not.toContain('PRIVATE_GRAPH_ERROR');
       }
+    });
+
+    it.each([
+      'PRIVATE_PROXY_PAGE',
+      { error: { code: 'PRIVATE_PROVIDER_CODE' } },
+      { error: { code: -1 } },
+      { error: { code: 99999999999 } },
+      { error: { code: 2.5 } },
+    ])('only retains bounded numeric WhatsApp codes from error responses', async (body) => {
+      nock(GRAPH_API_BASE).post(`/v22.0/${PHONE_NUMBER_ID}/messages`).reply(503, body);
+      const result = await createWhatsAppClient(config).sendTextMessage({
+        to: 'synthetic',
+        message: 'synthetic',
+      });
+      expect(result).toEqual({
+        ok: false,
+        error: {
+          code: 'API_ERROR',
+          message: expect.stringContaining('503'),
+          statusCode: 503,
+        },
+      });
+      expect(JSON.stringify(result)).not.toContain('PRIVATE_');
     });
 
     it('returns error on HTTP 401 unauthorized', async () => {
@@ -128,15 +153,76 @@ describe('WhatsAppClient', () => {
       if (!result.ok) {
         expect(result.error.code).toBe('NETWORK_ERROR');
         expect(result.error.message).toContain('Failed to send WhatsApp message');
+        expect(result.error.message).not.toContain('Network error');
       }
     });
 
-    it('returns error when response has empty messages array', async () => {
-      nock(GRAPH_API_BASE).post(`/v22.0/${PHONE_NUMBER_ID}/messages`).reply(200, {
-        messaging_product: 'whatsapp',
-        contacts: [],
-        messages: [],
-      });
+    it('bounds a stalled send and reports an ambiguous timeout without a second POST', async () => {
+      const controller = new AbortController();
+      const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+      const send = vi.spyOn(globalThis, 'fetch').mockImplementation(
+        (_url, init) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              reject(new DOMException('Timed out', 'TimeoutError'));
+            });
+          })
+      );
+      try {
+        const pending = createWhatsAppClient(config).sendTextMessage({
+          to: 'synthetic',
+          message: 'synthetic',
+        });
+        expect(timeout).toHaveBeenCalledWith(30_000);
+        expect(send).toHaveBeenCalledWith(
+          expect.any(String),
+          expect.objectContaining({ signal: controller.signal })
+        );
+        controller.abort();
+        expect(await pending).toEqual({
+          ok: false,
+          error: { code: 'TIMEOUT', message: 'WhatsApp message send timed out' },
+        });
+        expect(send).toHaveBeenCalledTimes(1);
+      } finally {
+        timeout.mockRestore();
+        send.mockRestore();
+      }
+    });
+
+    it('retains a timeout while reading a successful response body', async () => {
+      const response = new Response(null, { status: 200 });
+      vi.spyOn(response, 'json').mockRejectedValueOnce(new DOMException('PRIVATE', 'AbortError'));
+      const send = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response);
+      try {
+        expect(
+          await createWhatsAppClient(config).sendTextMessage({
+            to: 'synthetic',
+            message: 'synthetic',
+          })
+        ).toEqual({
+          ok: false,
+          error: {
+            code: 'TIMEOUT',
+            message: 'WhatsApp message send timed out',
+            statusCode: 200,
+          },
+        });
+        expect(send).toHaveBeenCalledTimes(1);
+      } finally {
+        send.mockRestore();
+      }
+    });
+
+    it.each([
+      { messages: [] },
+      { messages: { 0: { id: 'not-an-array' } } },
+      { messages: [{ id: ' ' }] },
+      { messages: [{ id: 12 }] },
+      {},
+      'not JSON',
+    ])('rejects a successful response without a usable message ID', async (body) => {
+      nock(GRAPH_API_BASE).post(`/v22.0/${PHONE_NUMBER_ID}/messages`).reply(200, body);
 
       const client = createWhatsAppClient(config);
       const result = await client.sendTextMessage({
@@ -148,6 +234,7 @@ describe('WhatsAppClient', () => {
       if (!result.ok) {
         expect(result.error.code).toBe('API_ERROR');
         expect(result.error.message).toContain('No message ID');
+        expect(result.error.statusCode).toBe(200);
       }
     });
   });

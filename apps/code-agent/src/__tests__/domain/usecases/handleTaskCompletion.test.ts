@@ -1439,6 +1439,113 @@ describe('handleTaskCompletion', () => {
       expect(result).toEqual({ kind: 'fail', code: 'INTERNAL_ERROR', message: 'write failed' });
     });
 
+    describe('verifying a Sentry retry against GitHub', () => {
+      const mergedAt = new Date('2026-07-01T10:00:00Z');
+      const merged = {
+        number: 77, state: 'closed', mergedAt, baseBranch: 'development',
+        title: 'Handle delivery failures', body: 'INT-123 — code-agent/123456',
+      };
+
+      async function completeRetry({
+        pr = ok(merged), token = ok({ accessToken: 'test-token' }),
+        result = {}, task = {},
+      }: {
+        pr?: unknown; token?: unknown; result?: Record<string, unknown>; task?: Record<string, unknown>;
+      } = {}): Promise<{
+        response: Awaited<ReturnType<typeof handleTaskCompletion>>;
+        update: ReturnType<typeof vi.fn>;
+        getPullRequestDetails: ReturnType<typeof vi.fn>;
+        markInReview: ReturnType<typeof vi.fn>;
+        markQa: ReturnType<typeof vi.fn>;
+        removeLabel: ReturnType<typeof vi.fn>;
+      }> {
+        const update = vi.fn().mockResolvedValue(ok(undefined));
+        const markInReview = vi.fn();
+        const markQa = vi.fn();
+        const removeLabel = vi.fn();
+        const getPullRequestDetails = vi.fn().mockResolvedValue(pr);
+        setServices({
+          codeTaskRepo: {
+            findById: vi.fn().mockResolvedValue(ok({
+              ...sentryTask, retriedFrom: 'original', baseBranch: 'development', ...task,
+            })),
+            update,
+          },
+          userServiceClient: { getOAuthToken: vi.fn().mockResolvedValue(token) },
+          gitHubPRClient: { getPullRequestDetails },
+          linearIssueService: { markInReview, markQa, removeLabel },
+          whatsappNotifier: { notifyTaskComplete: vi.fn().mockResolvedValue(ok(undefined)) },
+          metricsClient: {
+            incrementTasksCompleted: vi.fn().mockResolvedValue(undefined),
+            recordTaskDuration: vi.fn().mockResolvedValue(undefined),
+          },
+          logger: createMockLogger(),
+        } as unknown as ServiceContainer);
+        const response = await handleTaskCompletion(createMockLogger(), buildInput({
+          taskId: 'retry', status: 'completed', result: { ...sentryResult, ...result },
+        }));
+        return { response, update, getPullRequestDetails, markInReview, markQa, removeLabel };
+      }
+
+      it.each([merged.body, 'INT-123 ' + sentryIssue.issueUrl])(
+        'persists a confirmed merge and restores QA without waiting for a second webhook (%s)',
+        async (body) => {
+          const outcome = await completeRetry({ pr: ok({ ...merged, body }) });
+          expect(outcome.response).toEqual({ kind: 'received' });
+          expect(outcome.getPullRequestDetails).toHaveBeenCalledWith('test-token', 'a', 'b', 77);
+          expect(outcome.update).toHaveBeenCalledWith('retry', expect.objectContaining({
+            status: 'implemented', prNumber: 77, prMergedAt: mergedAt, callbackReceived: true,
+          }));
+          expect(outcome.markInReview).not.toHaveBeenCalled();
+          expect(outcome.markQa).toHaveBeenCalledWith('u1', 'INT-123');
+          expect(outcome.removeLabel).toHaveBeenCalledWith('u1', 'INT-123', 'ready-to-merge');
+        }
+      );
+
+      it('keeps new open work in review', async () => {
+        const outcome = await completeRetry({ pr: ok({
+          ...merged, state: 'open', title: '[INT-123] New fix', body: null, mergedAt: undefined,
+        }) });
+        expect(outcome.markInReview).toHaveBeenCalledWith('u1', 'INT-123');
+        expect(outcome.markQa).not.toHaveBeenCalled();
+        expect(outcome.update.mock.calls[0]?.[1]).not.toHaveProperty('prMergedAt');
+      });
+
+      it.each([
+        ['repository', { result: { prUrl: 'https://github.com/x/y/pull/77' } }],
+        ['malformed repository', { task: { repository: 'invalid' } }],
+        ['URL', { result: { prUrl: 'https://github.com/a/b/pull/77/files' } }],
+        ['Linear issue', { result: { sentry_linear_issue: 'https://linear.app/x/issue/INT-1234' } }],
+        ['unavailable PR', { pr: err({ code: 'NOT_FOUND' }) }],
+        ['PR number', { pr: ok({ ...merged, number: 78 }) }],
+        ['base branch', { pr: ok({ ...merged, baseBranch: 'main' }) }],
+        ['missing Linear ID', { pr: ok({ ...merged, body: 'code-agent/123456' }) }],
+        ['partial Linear ID', { pr: ok({ ...merged, body: 'INT-1234 code-agent/123456' }) }],
+        ['partial issue ID', { pr: ok({ ...merged, body: 'INT-123 code-agent/1234567' }) }],
+        ['no issue evidence', { pr: ok({ ...merged, title: 'INT-123', body: null }) }],
+        ['closed without merge', { pr: ok({ ...merged, mergedAt: undefined }) }],
+        ['later regression', { pr: ok({ ...merged, mergedAt: new Date('2026-06-01') }) }],
+      ] as const)('rejects mismatched evidence for %s', async (_name, overrides) => {
+        const outcome = await completeRetry(overrides);
+        expect(outcome.update).toHaveBeenCalledWith('retry', expect.objectContaining({
+          status: 'failed', error: expect.objectContaining({ code: 'SENTRY_AGENT_ENFORCEMENT_FAILED' }),
+        }));
+        expect(outcome.markInReview).not.toHaveBeenCalled();
+        expect(outcome.markQa).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        { token: err({ code: 'NETWORK_ERROR' }) },
+        { pr: err({ code: 'RATE_LIMITED' }) },
+      ])('allows webhook redelivery if the PR cannot yet be checked', async (failure) => {
+        const outcome = await completeRetry(failure);
+        expect(outcome.response).toMatchObject({ kind: 'fail', code: 'INTERNAL_ERROR' });
+        expect(outcome.update).not.toHaveBeenCalled();
+        expect(outcome.markInReview).not.toHaveBeenCalled();
+        expect(outcome.markQa).not.toHaveBeenCalled();
+      });
+    });
+
     it('stores Sentry completion evidence when a Sentry task opens a PR', async () => {
       const update = vi.fn().mockResolvedValue(ok(undefined));
       const notifyTaskComplete = vi.fn().mockResolvedValue(ok(undefined));

@@ -180,6 +180,7 @@ export async function getPullRequestDetails(
     title?: string;
     body?: string | null;
     state?: string;
+    merged_at?: string | null;
     mergeable?: boolean | null;
     mergeable_state?: string | null;
     user?: { login?: string };
@@ -225,6 +226,7 @@ export async function getPullRequestDetails(
     title: titleResult.value,
     body: data.body ?? null,
     state,
+    ...(typeof data.merged_at === 'string' && { mergedAt: new Date(data.merged_at) }),
     authorLogin: authorResult.value,
     baseBranch: baseResult.value,
     headBranch: headResult.value,

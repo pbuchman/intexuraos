@@ -97,6 +97,7 @@ export class TaskRunner {
       systemPrompt:
         systemPrompt.build({
           taskId: task.taskId,
+          isRetry: task.retriedFrom !== undefined,
           ...(task.linearIssueId !== undefined && { linearIssueId: task.linearIssueId }),
           ...(task.linearIssueTitle !== undefined && { linearIssueTitle: task.linearIssueTitle }),
           taskUrl: `https://intexuraos.cloud/#/code-tasks/${task.taskId}`,

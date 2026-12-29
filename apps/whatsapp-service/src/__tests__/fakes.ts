@@ -20,6 +20,7 @@ import type {
   LLMError,
 } from '@intexuraos/llm-factory';
 import { normalizePhoneNumber } from '../routes/shared.js';
+import { canRetryOutboundDelivery } from '../domain/whatsapp/utils/outboundDeliveryRetry.js';
 import type {
   AudioStoredEvent,
   ConversationAssistantContextAttachmentPreparationRequestedEvent,
@@ -4547,13 +4548,7 @@ export class FakeOutboundMessageRepository implements OutboundMessageRepository 
     if (
       existing.state !== 'failed' ||
       existing.failureCode === undefined ||
-      ![
-        'MAPPING_MISSING',
-        'DISCONNECTED',
-        'DELIVERY_DISABLED',
-        'PROVIDER_REJECTED',
-        'DELIVERY_AUTHORIZATION_UNAVAILABLE',
-      ].includes(existing.failureCode)
+      !canRetryOutboundDelivery(input.idempotencyKey, existing.failureCode)
     ) {
       return { ok: false, code: 'INVALID_STATE' };
     }

@@ -13,6 +13,7 @@ import type {
   IdempotentDeliveryReserveResult,
 } from '../../domain/whatsapp/ports/outboundMessageRepository.js';
 import type { WhatsAppError } from '../../domain/whatsapp/ports/repositories.js';
+import { canRetryOutboundDelivery } from '../../domain/whatsapp/utils/outboundDeliveryRetry.js';
 
 const COLLECTION_NAME = 'whatsapp_outbound_messages';
 export const OUTBOUND_DELIVERY_RECEIPTS_COLLECTION = 'whatsapp_outbound_delivery_receipts';
@@ -22,13 +23,6 @@ const SENDING_RECOVERY_DEADLINE_MS = 15 * 60 * 1000;
 const SAFE_IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u;
 const SHA_256_PATTERN = /^[0-9a-f]{64}$/u;
 const FAILURE_CODE_PATTERN = /^[A-Z][A-Z0-9_]{0,127}$/u;
-const RETRYABLE_PRE_PROVIDER_FAILURES = new Set([
-  'MAPPING_MISSING',
-  'DISCONNECTED',
-  'DELIVERY_DISABLED',
-  'PROVIDER_REJECTED',
-  'DELIVERY_AUTHORIZATION_UNAVAILABLE',
-]);
 
 type LegacyOutboundDeliveryReceipt =
   | Readonly<{
@@ -424,7 +418,7 @@ export function createOutboundMessageRepository(): OutboundMessageRepository {
           }
           if (
             existing.state !== 'failed' ||
-            !RETRYABLE_PRE_PROVIDER_FAILURES.has(existing.failureCode)
+            !canRetryOutboundDelivery(input.idempotencyKey, existing.failureCode)
           ) {
             return { ok: false as const, code: 'INVALID_STATE' as const };
           }

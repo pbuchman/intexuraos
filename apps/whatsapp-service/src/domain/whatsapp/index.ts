@@ -147,6 +147,7 @@ export type {
 export type {
   WhatsAppCloudApiPort,
   MediaUrlInfo,
+  SendMessageError,
   SendMessageResult,
 } from './ports/whatsappCloudApi.js';
 

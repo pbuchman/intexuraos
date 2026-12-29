@@ -17,6 +17,7 @@ import {
   detectConflictForPushedPR,
   extractPushedBranch,
   reconcilePRSummaries,
+  withUsernameLookup,
   type DetectConflictDeps,
   type ProcessingTrigger,
 } from './mergeConflicts/detectConflicts.js';
@@ -99,8 +100,9 @@ async function detectOnPushImpl(
     repository: event.repository,
     lastActivityAt: event.createdAt,
   };
+  const pushDeps = withUsernameLookup(detectDeps, logger);
   for (const existingSummary of openSummariesResult.value) {
-    await detectConflictForPushedPR(detectDeps, trigger, logger, parsedRepository, existingSummary);
+    await detectConflictForPushedPR(pushDeps, trigger, logger, parsedRepository, existingSummary);
   }
 }
 

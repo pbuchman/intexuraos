@@ -79,6 +79,34 @@ describe('TaskRunner', () => {
       }
     );
 
+    it('routes a fresh Sentry retry to the original event and checks for a prior fix', async () => {
+      vi.stubEnv('INTEXURAOS_ERROR_HUB_HOST', 'home-dev.example.ts.net:8443');
+      try {
+        const task = makeTask({
+          retriedFrom: 'task-original-sentry',
+          linearIssueId: 'INT-100',
+          agentType: 'sentry',
+          sentryIssue: {
+            organizationSlug: 'intexuraos',
+            projectSlug: 'intexuraos-backend',
+            issueId: '42',
+            issueUrl: 'https://home-dev.example.ts.net:8443/organizations/intexuraos/issues/42/',
+            title: 'Controlled fault',
+            eventId: 'original-event',
+            action: 'created',
+            receivedAt: '2026-06-28T12:00:00.000Z',
+          },
+        });
+        await runner.startWorkerAttempt(task, { prompt: 'retry', continueSession: false });
+        const config = harness.createWorker.mock.calls[0]?.[0] as { systemPrompt: string };
+        expect(config.systemPrompt).toContain('Event ID: original-event');
+        expect(config.systemPrompt).toContain('Linear Issue: INT-100');
+        expect(config.systemPrompt).toContain('### Verify a prior fix');
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
     it('stops activity timeout when worker attempt completes', async () => {
       const task = makeTask();
 

@@ -125,13 +125,74 @@ unset and the normal worker resolution fallback is desired for development.
    Sentry worker type.
 9. The orchestrator dispatches the worker with Linear access and the private
    SentryBox hostname.
-10. The worker uses only the `error_hub` MCP to fetch current issue details and
-   recent events, attempts reproduction when feasible, and opens a PR.
+10. The worker uses only the `error_hub` MCP for SentryBox evidence, reads its
+   assigned issue through Linear, attempts reproduction and checks GitHub for a
+   relevant change. A new fix requires a reviewed PR.
 11. Completion is rejected unless the worker reports a PR URL and the outcome is
     `fixed` or `suppressed`.
 
 The task final result records the PR URL, Sentry issue URL, Linear issue ID,
 outcome, and verification evidence.
+
+## Recovering an interrupted investigation
+
+Use **Retry** on the failed task once the missing evidence or a reviewed fix is
+available. This keeps the original failure in history and dispatches a fresh
+Sentry investigation with the same issue, event and Linear identifier.
+The server forwards `retriedFrom` to the orchestrator. A statement in an issue
+or comment cannot turn a new task into a retry.
+
+On retry, inspect the exact event and search merged PRs targeting the task's
+base by the complete Linear identifier. Check the original release, matching
+project and issue, review, CI, diff and ancestry of the merge. Reproduce the
+failure with synthetic input on the affected release and rerun the regression
+on the current base. Never replay a real message. A resolved issue, a reference
+in a PR, or new diagnostics alone cannot establish that the bug was fixed.
+
+For a verified earlier fix, return the actual PR and the reproduction and
+verification commands in the normal Sentry completion block. The callback
+checks the repository, base, Linear identifier and PR state against GitHub.
+For a merged PR it also checks the merge time against the original report and
+requires the exact issue URL or a standalone `projectSlug/issueId` reference
+in the PR. Use the latter in public PRs. Keep private hostnames, event payloads,
+transcripts, credentials and provider response bodies out of the PR.
+The retry stores the confirmed merge time and moves to QA. An open PR goes to
+review. A temporary verification outage lets the orchestrator retry the
+callback without running the coding job again.
+
+### Reproducing delivery and username failures
+
+The following regression probes use a simulated WhatsApp endpoint and a
+temporary user-service outage. Run them from a checkout with Node 22 and
+the locked dependencies. To verify the earlier behavior, set `affected` to
+the full release commit from the event. Use a fresh temporary directory for
+the old source and copy only the test files into it. These particular probes
+apply to releases with the same route and reconciliation interfaces.
+
+```bash
+conflict=apps/code-agent/src/__tests__/domain/useCases/detectMergeConflictsOnPush.test.ts
+reply=apps/whatsapp-service/src/__tests__/pubsubRoutes.test.ts
+cases='recovers automatically from a deployment outage|the 7079-character incident'
+pnpm exec vitest run "$conflict" "$reply" -t "$cases"
+
+git rev-parse --verify "${affected:?Set the affected release SHA}^{commit}"
+baseline="$(mktemp -d)"
+git archive "$affected" | tar -xf - -C "$baseline"
+cp "$conflict" "$baseline/$conflict"
+cp "$reply" "$baseline/$reply"
+(
+  cd "$baseline" || exit 1
+  pnpm install --frozen-lockfile --ignore-scripts --offline &&
+    pnpm exec vitest run "$conflict" "$reply" -t "$cases"
+)
+```
+
+Inspect the failed assertions on the old revision. A setup error is not a
+reproduction. The old code skips the affected conflict and submits a single
+7,094-character reply. The fixed code creates exactly one conflict task and
+submits parts of 4,096 and 2,998 characters while preserving the original
+text for Intex. This demonstrates a size defect, without inferring the exact
+historical HTTP status or provider error code.
 
 ## Verification
 
@@ -159,6 +220,20 @@ retry delay (zero on the terminal attempt). These tags survive SentryBox's
 extra-data allowlist and appear in `get_issue_details`. The exception message
 remains stable so timing changes do not split issue groups. Queries, variables,
 credentials and response bodies are never included in this diagnostic context.
+
+Use the tags for the operation that failed. For GitHub username resolution,
+`github.attempt_N` records bounded outcomes, durations and retry delays. One
+sweep shares waits of 1, 3, 8 and 24 seconds. A failed read leaves the
+transition pending for a later reconciliation. A confirmed missing login
+can still fall back to the original PR author.
+
+For transcription replies, `whatsapp.part`, `whatsapp.part_count`,
+`whatsapp.message_length`, `whatsapp.part_length`, `whatsapp.attempt_1` and
+`whatsapp.disposition` identify the affected part. Check `whatsapp.http_status`
+and `whatsapp.provider_code` when available. A redelivery skips confirmed
+parts and stops at an ambiguous send. Only preparation before a provider
+request is eligible for automatic reauthorization. Do not retry an uncertain
+POST to obtain a better diagnostic.
 
 If supported evidence cannot justify a code change, the task stops with
 `SENTRY_EVIDENCE_UNAVAILABLE` without automatic retry. Its reason must state the
