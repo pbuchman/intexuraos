@@ -48,4 +48,24 @@ describe('task URL helpers', () => {
   it('falls back to production when the explicit base URL is empty', () => {
     expect(buildCodeTaskUrl('task-1', '')).toBe('https://intexuraos.cloud/#/code-tasks/task-1');
   });
+
+  it('uses INTEXURAOS_WEB_APP_URL when set', () => {
+    process.env['INTEXURAOS_WEB_APP_URL'] = 'https://example.com';
+    expect(buildCodeTaskUrl('task-1')).toBe('https://example.com/#/code-tasks/task-1');
+  });
+
+  it('falls back to default web url when env var is absent', () => {
+    delete process.env['INTEXURAOS_WEB_APP_URL'];
+    expect(buildCodeTaskUrl('task-1')).toBe('https://intexuraos.cloud/#/code-tasks/task-1');
+  });
+
+  it('falls back to default web url when INTEXURAOS_WEB_APP_URL is empty', () => {
+    process.env['INTEXURAOS_WEB_APP_URL'] = '';
+    expect(buildCodeTaskUrl('task-1')).toBe('https://intexuraos.cloud/#/code-tasks/task-1');
+  });
+
+  it('normalizes a trailing slash in INTEXURAOS_WEB_APP_URL', () => {
+    process.env['INTEXURAOS_WEB_APP_URL'] = 'https://dev.intexuraos.cloud/';
+    expect(buildCodeTaskUrl('task-1')).toBe('https://dev.intexuraos.cloud/#/code-tasks/task-1');
+  });
 });

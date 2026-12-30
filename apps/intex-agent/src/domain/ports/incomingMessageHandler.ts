@@ -17,6 +17,7 @@ export interface IntexIncomingMessageButtonResponse {
 }
 
 export interface IntexIncomingMessage {
+  transcriptionJobId?: string;
   notificationContext?: NotificationContext;
   type: 'intex.message.ingest';
   userId: string;

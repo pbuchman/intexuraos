@@ -89,7 +89,25 @@ pulls the newest published image:
 export INTEXURAOS_CODE_WORKER_IMAGE=europe-central2-docker.pkg.dev/intexuraos-dev-pbuchman/intexuraos-dev/code-worker:latest
 ```
 
-### Build
+### Build and Publish a Worker Release
+
+The normal publisher is the [Deploy workflow](../../.github/workflows/deploy.yml)
+with target `code-worker`, backed by the retained
+[Cloud Build target](../../docker/code-worker/cloudbuild.yaml). For an intentional
+worker release, start from the reviewed source revision and verify the completed
+Cloud Build resolved that exact Git SHA. The multi-architecture publisher
+updates both the source-SHA tag and `:latest`; rerunning a build from the same
+source can move both tags. The production-owned orchestrator pulls `:latest`
+before new tasks and credential refresh containers, so publication changes what
+they run without restarting the orchestrator. Already running containers retain
+their image. Do not use any publishing path to repair a missing local probe copy.
+
+The following manual build commands belong only to a deliberately authorized
+worker release. The helper defaults to `:latest`, selects a persistent
+`multiarch` builder, and in its local branch loads the image into Docker and
+runs the entrypoint with `--help`. The plain Docker command also loads the
+tagged image into the selected daemon. Do not run these commands against Home
+Dev for verification or probe recovery.
 
 ```bash
 # Via helper script
@@ -102,7 +120,10 @@ docker build --no-cache --platform linux/amd64 \
   .
 ```
 
-### Push
+### Manual Publishing (Deliberate Worker Release Only)
+
+Use these publishing commands only for an explicitly authorized worker release,
+not for validation or a probe-only repair.
 
 ```bash
 # Via helper script
@@ -114,6 +135,69 @@ docker push europe-central2-docker.pkg.dev/intexuraos-dev-pbuchman/intexuraos-de
 
 No digest pin update is needed after push. The orchestrator should keep following
 `code-worker:latest`.
+
+### Restore a Missing SentryBox Probe Image
+
+An `image_unavailable` result from the Home Dev SentryBox worker probe means
+the probe could not resolve its required **local** image. It does not show that
+the Error Hub is down, and does not by itself warrant another worker release.
+
+1. Identify the approved, successful `code-worker` Cloud Build run and verify
+   its resolved Git SHA. Read the Buildx publishing log from that same run (or
+   an authenticated immutable record for it) for the pushed OCI **index**
+   digest associated with the exact source-SHA tag. The target does not populate
+   `results.images`; a build success or an unassociated digest is not enough.
+   Resolve that same source-SHA tag through a read-only registry lookup and
+   require an exact digest match. Stop if the build evidence is absent,
+   ambiguous, or conflicting, or if the tag is absent or points elsewhere.
+   Do not promote a tag, trust a tag on its own, or select the newest build
+   just because it is available.
+2. Use the reviewed OCI index digest to resolve the single descriptor for the
+   host platform (Home Dev is `linux/amd64`). Then fetch the platform manifest
+   and record its config digest. Registry index digest, platform manifest digest,
+   and Docker image ID are different identifiers. For example, with `image` the
+   registry repository without a tag and `index_digest` the approved digest:
+
+   ```bash
+   set -euo pipefail
+   [[ "$index_digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+   manifest_digest="$(
+     docker buildx imagetools inspect --raw "${image}@${index_digest}" |
+       jq -er '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64") | .digest]
+         | if length == 1 then .[0] else error("expected one linux/amd64 image") end
+         | select(test("^sha256:[a-f0-9]{64}$"))'
+   )"
+   config_digest="$(
+     docker buildx imagetools inspect --raw "${image}@${manifest_digest}" |
+       jq -er '.config.digest | select(test("^sha256:[a-f0-9]{64}$"))'
+   )"
+   ```
+
+3. Use the [Home Dev probe runbook](https://github.com/pbuchman/pbuchman-dev/blob/main/machine-setup/phase-6-monitoring.md#sentrybox-worker-error-hub-probe)
+   to retain the already-published artifact by digest, verify the local Docker
+   image ID equals the reviewed config digest, and run the bounded probe against
+   it. Keep the image selection for production workers unchanged. If build
+   evidence or the platform digest cannot be verified, stop: do not substitute a
+   fresh build, move `:latest`, or restart production workers.
+
+### Verify a Local Build Without Publishing
+
+For source/Dockerfile verification only, use a clean checkout at the exact
+reviewed revision. Build from the repository root without credentials in the
+context or BuildKit secret mounts. Set `isolated_builder` to a disposable
+`docker-container` builder separate from the Home Dev production daemon, and
+export an OCI archive outside the checkout:
+
+```bash
+docker buildx build --builder "$isolated_builder" --platform linux/amd64 --no-cache \
+  --output type=oci,dest=/path/to/worker-verification.oci.tar \
+  -f docker/code-worker/Dockerfile .
+```
+
+Do not use `--push` or `--load` for this path. If testing container startup,
+use a disposable Docker daemon and synthetic fixtures. A fresh build is not a
+byte-for-byte substitute for a published image: the base image, packages, and
+some installed tools are resolved at build time.
 
 ### Cache Busting
 
@@ -286,10 +370,11 @@ pnpm --filter orchestrator test:e2e
 
 ### When `entrypoint.sh` Changes
 
-1. Build image: `docker build --no-cache ...`
-2. Push image: `docker push europe-central2-docker.pkg.dev/intexuraos-dev-pbuchman/intexuraos-dev/code-worker:latest`
-3. Ensure `INTEXURAOS_CODE_WORKER_IMAGE` still points at `code-worker:latest`
-4. Running containers use the old image until recreated (no hot reload)
+1. [Verify the candidate in isolation](#verify-a-local-build-without-publishing).
+2. For an authorized release, [build and publish](#build-and-publish-a-worker-release)
+   from the reviewed revision.
+3. Ensure `INTEXURAOS_CODE_WORKER_IMAGE` still points at `code-worker:latest`.
+4. Running containers keep the previous image until recreated (no hot reload).
 
 ### When Orchestrator Source Changes
 

@@ -52,6 +52,7 @@ RUN chmod +x /usr/local/bin/codex
 
 # Bake Claude default config to skip onboarding (same as production)
 COPY --chown=claude:claude config-defaults/claude.json /opt/claude-defaults/.claude.json
+COPY --chmod=755 sentrybox-mcp.mjs /usr/local/bin/sentrybox-mcp.mjs
 COPY --chown=claude:claude config-defaults/codex-config.toml /opt/codex-home/.codex/config.toml
 
 # Copy entrypoint (same as production)

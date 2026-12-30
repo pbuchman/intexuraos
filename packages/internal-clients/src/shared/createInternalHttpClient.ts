@@ -16,7 +16,7 @@
  */
 
 import { unwrapEnvelope } from './envelope.js';
-import { sendInternalRequest } from './request.js';
+import { sendInternalRequest, type InternalTransportError } from './request.js';
 import { setTimeout as delay } from 'node:timers/promises';
 
 type LogFn = (obj: object, msg?: string) => void;
@@ -46,16 +46,15 @@ export interface InternalHttpClientRequest {
   requestId?: string | undefined;
   extraHeaders?: Record<string, string> | undefined;
   allowRawSuccess?: boolean | undefined;
-  /** Preserve a successful response body for a stricter domain-owned envelope decoder. */
-  responseMode?: 'envelope' | 'raw' | undefined;
+  /** Raw modes preserve the success envelope as-is or alongside its HTTP status. */
+  responseMode?: 'envelope' | 'raw' | 'raw-with-status' | undefined;
   skipSentry?: boolean | undefined;
   /** Suppress route identifiers and raw transport errors for private control-plane calls. */
   privateRequest?: boolean | undefined;
 }
 
 export type InternalHttpClientError =
-  | { code: 'TIMEOUT'; message: string }
-  | { code: 'NETWORK_ERROR'; message: string }
+  | InternalTransportError
   | {
       code: 'API_ERROR';
       message: string;
@@ -163,6 +162,9 @@ export function createInternalHttpClient(cfg: InternalHttpClientConfig): Interna
 
       if (args.responseMode === 'raw') {
         return { ok: true, value: body as T };
+      }
+      if (args.responseMode === 'raw-with-status') {
+        return { ok: true, value: { status: response.status, body } as T };
       }
 
       const envelope = unwrapEnvelope<T>(body);

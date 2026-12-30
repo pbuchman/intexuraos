@@ -4,7 +4,8 @@
 
 import { describe, expect, it, beforeEach, vi } from 'vitest';
 import * as Sentry from '@sentry/node';
-import { defaultRelease, defaultTracesSampleRate, initSentry, type SentryConfig } from '../init.js';
+import { defaultSentryTracesSampleRate } from '../runtimeDefaults.js';
+import { defaultRelease, initSentry, type SentryConfig } from '../init.js';
 
 // Mock Sentry
 vi.mock('@sentry/node', () => ({
@@ -252,7 +253,7 @@ describe('initSentry', () => {
       });
 
       expect(getInitOptions().tracesSampleRate).toBe(0.1);
-      expect(defaultTracesSampleRate('prod')).toBe(0.1);
+      expect(defaultSentryTracesSampleRate('prod')).toBe(0.1);
     });
 
     it('defaults to 0 when environment is development', () => {

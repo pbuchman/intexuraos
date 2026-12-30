@@ -63,6 +63,7 @@ import { deletePRTaskLock } from '../utils/prTaskLock.js';
 import { fetchGitHubToken } from '../utils/gitHubTokenResolver.js';
 import { resolveCompletedTaskStatus } from '../utils/resolveCompletedTaskStatus.js';
 import { validatePrUrl } from '../utils/validatePrUrl.js';
+import { verifySentryRetryPr, type SentryVerification } from '../utils/verifySentryRetryPr.js';
 import { notifyTaskReadyForMergeIfEligible } from '../services/readyToMergeNotification.js';
 import {
   flushPendingTaskLogLines,
@@ -833,9 +834,9 @@ export async function handleTaskCompletion(
         return { ok: true };
       };
 
-      const enforceSentryOutcome = (
+      const enforceSentryOutcome = async (
         sentryResult: NonNullable<typeof result>
-      ): { ok: true } | { ok: false; message: string; code: string } => {
+      ): Promise<SentryVerification> => {
         if (task.sentryIssue === undefined) {
           return {
             ok: false,
@@ -893,6 +894,18 @@ export async function handleTaskCompletion(
           };
         }
 
+        if (task.retriedFrom !== undefined) {
+          return await verifySentryRetryPr({
+            userId: task.userId,
+            repository: task.repository,
+            baseBranch: task.baseBranch,
+            linearIssueId: task.linearIssueId,
+            sentryIssue: task.sentryIssue,
+            prUrl: sentryResult.prUrl,
+            linearUrl: sentryResult.sentry_linear_issue,
+            gitHubPRClient, userServiceClient, logger: requestLog,
+          });
+        }
         return { ok: true };
       };
 
@@ -1276,6 +1289,7 @@ export async function handleTaskCompletion(
           }
         }
 
+        let verifiedMerge: { mergedAt: Date; linearIssueId: string } | undefined;
         if (task.agentType === 'sentry') {
           if (result === undefined) {
             requestLog.error(
@@ -1306,8 +1320,12 @@ export async function handleTaskCompletion(
             return { kind: 'received' as const };
           }
 
-          const sentryEnforcement = enforceSentryOutcome(result);
+          const sentryEnforcement = await enforceSentryOutcome(result);
           if (!sentryEnforcement.ok) {
+            if (sentryEnforcement.code === 'INTERNAL_ERROR') {
+              // Keep the task pending for a callback retry, without rerunning the worker.
+              return { kind: 'fail', code: sentryEnforcement.code, message: sentryEnforcement.message };
+            }
             requestLog.error(
               {
                 taskId,
@@ -1343,6 +1361,7 @@ export async function handleTaskCompletion(
             // @allow-raw-send: external webhook callback - orchestrator expects { received: true }
             return { kind: 'received' as const };
           }
+          verifiedMerge = sentryEnforcement.merged;
         }
 
         // Extract PR number from prUrl for findByPR correlation (INT-465).
@@ -1397,6 +1416,7 @@ export async function handleTaskCompletion(
           }),
           error: null,
           ...(prNumber !== undefined && { prNumber }),
+          ...(verifiedMerge !== undefined && { prMergedAt: verifiedMerge.mergedAt }),
           ...(result?.branch !== undefined && { prBranch: result.branch }),
           ...(executionMemoryPostRun !== undefined && { executionMemoryPostRun }),
           ...(remediationRequiresReReview !== undefined && {
@@ -1632,7 +1652,13 @@ export async function handleTaskCompletion(
         // Best-effort In Review transition for agent types without deterministic enforcement.
         // If the PR is already merged/closed, handlePrClose owns the final Linear state.
         const inReviewTransitionIssueId = getInReviewTransitionIssueId();
-        if (inReviewTransitionIssueId !== undefined) {
+        if (verifiedMerge !== undefined) {
+          // handlePrClose may have run before this retry existed.
+          await Promise.all([
+            linearIssueService.removeLabel(task.userId, verifiedMerge.linearIssueId, 'ready-to-merge'),
+            linearIssueService.markQa(task.userId, verifiedMerge.linearIssueId),
+          ]);
+        } else if (inReviewTransitionIssueId !== undefined) {
           await linearIssueService.markInReview(task.userId, inReviewTransitionIssueId);
         }
 
@@ -1847,13 +1873,16 @@ export async function handleTaskCompletion(
       }
 
       if (status === 'interrupted') {
+        const interruptionError = error?.code === 'worker_type_disabled'
+          ? { code: error.code, message: error.message }
+          : {
+              code: 'worker_interrupted',
+              message: 'Worker was interrupted during task execution',
+            };
         const updateResult = await codeTaskRepo.update(taskId, {
           status: 'interrupted',
           completedAt,
-          error: {
-            code: 'worker_interrupted',
-            message: 'Worker was interrupted during task execution',
-          },
+          error: interruptionError,
           callbackReceived: true,
         });
 
@@ -1864,14 +1893,7 @@ export async function handleTaskCompletion(
         await cleanupLockIfPR();
 
         // Send WhatsApp notification for interrupted task
-        await whatsappNotifier.notifyTaskFailed(
-          task.userId,
-          task,
-          {
-            code: 'worker_interrupted',
-            message: 'Worker was interrupted during task execution',
-          }
-        );
+        await whatsappNotifier.notifyTaskFailed(task.userId, task, interruptionError);
 
         metricsClient.incrementTasksCompleted(task.workerType, 'interrupted').catch((err) => {
           requestLog.warn(

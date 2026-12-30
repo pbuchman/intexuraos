@@ -1279,6 +1279,78 @@ describe('createUserServiceClient', () => {
   });
 
   describe('resolveGitHubUsername', () => {
+    it('preserves an unexpected empty 204 as a malformed success with its actual status', async () => {
+      nock('http://localhost:3000').get('/internal/users/by-github-username/octocat').reply(204);
+      expect(await createUserServiceClient(config).resolveGitHubUsername('octocat')).toEqual({
+        ok: false,
+        error: {
+          code: 'API_ERROR',
+          statusCode: 204,
+          message: 'Invalid GitHub username lookup response',
+        },
+      });
+    });
+
+    it('preserves the HTTP status without returning private response data', async () => {
+      nock('http://localhost:3000')
+        .get('/internal/users/by-github-username/octocat')
+        .reply(502, { error: { message: 'do-not-log-this' } });
+
+      expect(await createUserServiceClient(config).resolveGitHubUsername('octocat')).toEqual({
+        ok: false,
+        error: { code: 'API_ERROR', statusCode: 502, message: 'HTTP 502' },
+      });
+    });
+
+    it.each([
+      { success: true, data: {} },
+      { success: true, data: { userId: '   ' } },
+      { success: false, data: { userId: 'wrong-user' } },
+      'not JSON',
+    ])('treats a malformed 200 as a failure, never a miss or a user', async (body) => {
+      nock('http://localhost:3000')
+        .get('/internal/users/by-github-username/octocat')
+        .reply(200, body);
+      const result = await createUserServiceClient(config).resolveGitHubUsername('octocat');
+      expect(result).toEqual({
+        ok: false,
+        error: {
+          code: 'API_ERROR',
+          statusCode: 200,
+          message: 'Invalid GitHub username lookup response',
+        },
+      });
+    });
+
+    it('retains the allowlisted socket cause of a native fetch failure', async () => {
+      const fetch = vi
+        .spyOn(globalThis, 'fetch')
+        .mockRejectedValue(
+          new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED', message: 'private' } })
+        );
+      try {
+        expect(await createUserServiceClient(config).resolveGitHubUsername('octocat')).toEqual({
+          ok: false,
+          error: { code: 'NETWORK_ERROR', message: 'fetch failed', networkCode: 'ECONNREFUSED' },
+        });
+        expect(mockLogger.warn).not.toHaveBeenCalled();
+      } finally {
+        fetch.mockRestore();
+      }
+    });
+
+    it('bounds time spent on a single lookup, including reading a stalled body', async () => {
+      const scope = nock('http://localhost:3000')
+        .get('/internal/users/by-github-username/octocat')
+        .delayBody(3000)
+        .reply(200, { success: true, data: { userId: 'late' } });
+      expect(await createUserServiceClient(config).resolveGitHubUsername('octocat')).toMatchObject({
+        ok: false,
+        error: { code: 'NETWORK_ERROR', networkCode: 'ETIMEDOUT' },
+      });
+      scope.done();
+    });
+
     it('returns userId on success', async () => {
       nock('http://localhost:3000')
         .get('/internal/users/by-github-username/octocat')

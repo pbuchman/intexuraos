@@ -123,14 +123,3 @@ export async function exchangeOAuthCode(
 
   return ok(saveResult.value);
 }
-
-/**
- * Factory to create a bound exchangeOAuthCode use case.
- */
-export function createExchangeOAuthCodeUseCase(
-  oauthConnectionRepository: OAuthConnectionRepository,
-  googleOAuthClient: GoogleOAuthClient,
-  logger: Logger
-): (input: ExchangeOAuthCodeInput) => Promise<Result<OAuthConnectionPublic, OAuthError>> {
-  return async (input) => await exchangeOAuthCode(input, { oauthConnectionRepository, googleOAuthClient, logger });
-}

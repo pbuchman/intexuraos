@@ -68,7 +68,6 @@ describe('usePageLifecycle', () => {
 
     const winEvents = winAddEventListenerSpy.mock.calls.map((call) => call[0]);
     expect(winEvents).toContain('pagehide');
-    expect(winEvents).toContain('pageshow');
   });
 
   it('calls saveCheckpoint with current route and scroll on visibilitychange to hidden', async () => {
@@ -161,7 +160,6 @@ describe('usePageLifecycle', () => {
 
     const winRemovedEvents = winRemoveEventListenerSpy.mock.calls.map((call) => call[0]);
     expect(winRemovedEvents).toContain('pagehide');
-    expect(winRemovedEvents).toContain('pageshow');
   });
 
   it('saves checkpoint on pagehide event (registered on window)', async () => {

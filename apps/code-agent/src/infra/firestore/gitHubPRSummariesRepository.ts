@@ -18,21 +18,7 @@ import type {
   SummaryRepositoryError,
 } from '../../domain/repositories/gitHubPRSummaryRepository.js';
 import { getFirestore } from '@intexuraos/infra-firestore';
-
-/**
- * Convert Firestore Timestamp or Date to JavaScript Date.
- * Handles both real Firestore Timestamp objects and plain Date objects from fake Firestore.
- */
-function toDate(value: unknown): Date {
-  if (value instanceof Date) {
-    return value;
-  }
-  if (value !== null && typeof value === 'object' && 'toDate' in value) {
-    const obj = value as { toDate: () => Date };
-    return obj.toDate();
-  }
-  return new Date(String(value));
-}
+import { toDate } from './toDate.js';
 
 function toNullableDate(value: unknown): Date | null {
   return value !== null && value !== undefined ? toDate(value) : null;

@@ -154,10 +154,6 @@ export function WhatsAppNotesPage(): React.JSX.Element {
     void fetchMessages(true);
   };
 
-  const toggleMediaFilter = (filter: WhatsAppMediaType): void => {
-    setMediaFilter(filter);
-  };
-
   // Compute filtered and sorted messages
   const filteredMessages = useMemo(() => {
     let result = [...messages];
@@ -255,7 +251,7 @@ export function WhatsAppNotesPage(): React.JSX.Element {
             <button
               key={mediaType}
               onClick={(): void => {
-                toggleMediaFilter(mediaType);
+                setMediaFilter(mediaType);
               }}
               className={`inline-flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1.5 text-sm transition-colors ${
                 isActive ? config.activeClass : INACTIVE_CLASS

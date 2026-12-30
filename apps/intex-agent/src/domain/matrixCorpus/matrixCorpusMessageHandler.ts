@@ -24,6 +24,7 @@ import {
   MatrixCorpusStrictToolMockError,
   type MatrixCorpusStrictToolSelectionRecord,
 } from './strictToolMockExecutor.js';
+import { stableJson } from '../stableJson.js';
 
 type IngestClaims = Extract<
   MatrixCorpusAttestationClaimsV1,
@@ -437,18 +438,4 @@ function failure(
 
 function sha256(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex');
-}
-
-function stableJson(value: unknown): string {
-  return JSON.stringify(sortValue(value));
-}
-
-function sortValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sortValue);
-  if (value === null || typeof value !== 'object') return value;
-  return Object.fromEntries(
-    Object.entries(value)
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([key, nested]) => [key, sortValue(nested)])
-  );
 }

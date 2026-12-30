@@ -18,38 +18,12 @@
 
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join, resolve, relative, dirname } from 'node:path';
+import { findTsFiles } from './lib/find-ts-files.mjs';
 
 const repoRoot = resolve(import.meta.dirname, '..');
 const appsDir = join(repoRoot, 'apps');
 
 const errors = [];
-
-/**
- * Find all TypeScript files in a directory recursively.
- */
-function findTsFiles(dir, files = []) {
-  if (!existsSync(dir)) {
-    return files;
-  }
-
-  for (const entry of readdirSync(dir)) {
-    const fullPath = join(dir, entry);
-    const stat = statSync(fullPath);
-
-    if (
-      stat.isDirectory() &&
-      entry !== 'node_modules' &&
-      entry !== 'dist' &&
-      entry !== '__tests__'
-    ) {
-      findTsFiles(fullPath, files);
-    } else if (entry.endsWith('.ts') && !entry.endsWith('.test.ts') && !entry.endsWith('.d.ts')) {
-      files.push(fullPath);
-    }
-  }
-
-  return files;
-}
 
 /**
  * Check if a file is exempt from the rule.

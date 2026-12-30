@@ -41,6 +41,7 @@ import type {
   RetryMessageDigestRunResponse,
   UpdateMessageDigestCommand,
 } from '@/types/messageDigests';
+import { isMessageDigestRunTerminal } from '@/types/messageDigests';
 
 export const MESSAGE_DIGEST_CREATE_REQUEST_KEY = 'intexuraos.message-digests.create-request-id';
 export const MESSAGE_DIGEST_RUN_REQUEST_KEY = 'intexuraos.message-digests.run-request-id';
@@ -1992,12 +1993,6 @@ function messageDigestRunReducer(
     isPolling: true,
     pollError: action.error,
   };
-}
-
-function isMessageDigestRunTerminal(run: MessageDigestRun): boolean {
-  if (run.generationStatus === 'queued' || run.generationStatus === 'processing') return false;
-  if (run.generationStatus !== 'completed') return true;
-  return run.delivery.status !== 'pending';
 }
 
 const RETRYABLE_MESSAGE_DIGEST_GENERATION_FAILURES = new Set([

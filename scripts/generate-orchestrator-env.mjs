@@ -4,6 +4,12 @@ import { chmodSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'nod
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  HOME_DEV_ERROR_HUB_CONNECT_ADDRESS,
+  validateErrorHubConnectAddress,
+  validateErrorHubHost,
+  validateErrorHubCredentialFile,
+} from '../workers/orchestrator/shared/error-hub-routing.mjs';
 
 export const ORCHESTRATOR_ENV_ALLOWLIST = [
   'GOOGLE_APPLICATION_CREDENTIALS',
@@ -13,7 +19,9 @@ export const ORCHESTRATOR_ENV_ALLOWLIST = [
   'INTEXURAOS_CODE_WORKER_IMAGE',
   'INTEXURAOS_COMPLETION_MAX_ATTEMPTS',
   'INTEXURAOS_ENVIRONMENT',
+  'INTEXURAOS_ERROR_HUB_CONNECT_ADDRESS',
   'INTEXURAOS_ERROR_HUB_HOST',
+  'INTEXURAOS_ERROR_HUB_TOKEN_FILE',
   'INTEXURAOS_GITHUB_APP_ID',
   'INTEXURAOS_GITHUB_APP_PRIVATE_KEY_PATH',
   'INTEXURAOS_GITHUB_INSTALLATION_ID',
@@ -22,6 +30,9 @@ export const ORCHESTRATOR_ENV_ALLOWLIST = [
   'INTEXURAOS_INTERNAL_AUTH_TOKEN',
   'INTEXURAOS_LINEAR_API_KEY',
   'INTEXURAOS_OPENROUTER_APP_API_KEY',
+  'INTEXURAOS_ORCHESTRATOR_BIND_HOST',
+  'INTEXURAOS_TASK_ACCESS_AUDIENCE',
+  'INTEXURAOS_TASK_ACCESS_PUBLIC_KEY_PATH',
   'INTEXURAOS_ORCHESTRATOR_SECRET',
   'INTEXURAOS_ORCHESTRATOR_VALIDATION_MODELS',
   'INTEXURAOS_PRESERVE_WORKER_CONTAINERS',
@@ -55,9 +66,6 @@ const REQUIRED_ORCHESTRATOR_ENV = [
   'INTEXURAOS_RUNTIME',
   'INTEXURAOS_USAGE_WEBHOOK_URL',
 ];
-
-const TAILNET_DNS_HOSTNAME_PATTERN =
-  /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.){2,}ts\.net$/u;
 
 function fail(message) {
   throw new Error(message);
@@ -98,34 +106,12 @@ function parseArgs(args) {
   };
 }
 
-function validateErrorHubHost(value) {
-  let origin;
-  if (!/\s/u.test(value)) {
-    try {
-      origin = new URL(`https://${value}`);
-    } catch {
-      origin = undefined;
-    }
-  }
-
-  if (
-    origin === undefined ||
-    origin.hostname === '' ||
-    !TAILNET_DNS_HOSTNAME_PATTERN.test(origin.hostname.toLowerCase()) ||
-    origin.port !== '8443' ||
-    origin.host.toLowerCase() !== value.toLowerCase() ||
-    origin.username !== '' ||
-    origin.password !== '' ||
-    origin.pathname !== '/' ||
-    origin.search !== '' ||
-    origin.hash !== ''
-  ) {
-    fail('Invalid INTEXURAOS_ERROR_HUB_HOST; expected a private .ts.net host on port 8443');
-  }
-}
-
 function readAllowedEnvironment(source, userHome) {
   const fixedHomeDevValues = {
+    INTEXURAOS_ORCHESTRATOR_BIND_HOST: '127.0.0.1',
+    INTEXURAOS_ERROR_HUB_CONNECT_ADDRESS:
+      validateErrorHubConnectAddress(source.INTEXURAOS_ERROR_HUB_CONNECT_ADDRESS) ??
+      HOME_DEV_ERROR_HUB_CONNECT_ADDRESS,
     GOOGLE_APPLICATION_CREDENTIALS: join(
       userHome,
       '.config',
@@ -160,6 +146,9 @@ function readAllowedEnvironment(source, userHome) {
     fail(`Missing required orchestrator environment variables: ${missing.join(', ')}`);
   }
   validateErrorHubHost(result.INTEXURAOS_ERROR_HUB_HOST);
+  if (source.INTEXURAOS_ERROR_HUB_TOKEN_FILE !== undefined) {
+    validateErrorHubCredentialFile(source.INTEXURAOS_ERROR_HUB_TOKEN_FILE);
+  }
   return result;
 }
 

@@ -1,5 +1,4 @@
 import type { CompletionAgentType } from './schemas.js';
-import type { WorkerType } from '../isolation/types.js';
 
 /** A field in an AGENT_FINAL block. */
 export interface FieldSpec {
@@ -9,11 +8,7 @@ export interface FieldSpec {
   alias?: readonly string[];
   /** How to coerce the raw string value. */
   kind: 'string' | 'url' | 'int' | 'bool01' | 'csv' | 'enum';
-  /**
-   * Required = part of the deliverable contract. Missing required fields on a
-   * tier=required worker produce a hard verification failure. Missing required
-   * fields on a tier=optional worker still complete as `accept` with warnings.
-   */
+  /** Missing deliverable fields block completion for every worker. */
   required: boolean;
   /** For kind='enum'. Case-insensitive match. */
   enumValues?: readonly string[];
@@ -322,15 +317,4 @@ export const AGENT_CONTRACTS: Record<CompletionAgentType, AgentContract> = {
     marker: '',
     fields: [],
   },
-};
-
-export type TelemetryExpectation = 'required' | 'optional';
-
-export const TIER_BY_WORKER: Record<WorkerType, TelemetryExpectation> = {
-  opus: 'required',
-  sonnet: 'required',
-  auto: 'required',
-  codex: 'optional',
-  'codex-xhigh': 'optional',
-  'openrouter-free': 'optional',
 };

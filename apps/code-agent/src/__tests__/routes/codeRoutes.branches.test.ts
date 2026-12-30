@@ -1080,6 +1080,25 @@ describe('codeRoutes branch coverage', () => {
     });
   });
 
+  it('maps queue_timeout from internal task submission to an internal error', async () => {
+    vi.spyOn(directSubmission, 'submitDirectCodeTask').mockResolvedValueOnce(
+      err({ code: 'queue_timeout', message: 'Task expired in queue' })
+    );
+
+    const response = await server.inject({
+      method: 'POST',
+      url: '/internal/code/submit',
+      headers: { 'x-internal-auth': 'test-internal-token' },
+      payload: { userId: 'test-user-id', prompt: 'Fix validation', linearIssueId: 'INT-123' },
+    });
+
+    expect(response.statusCode).toBe(500);
+    expect(response.json().error).toEqual({
+      code: 'INTERNAL_ERROR',
+      message: 'Task expired in queue',
+    });
+  });
+
   // ============================================================
   // POST /internal/code/submit-phase2 error codes (lines 2920-2945)
   // ============================================================
@@ -1695,6 +1714,24 @@ describe('codeRoutes branch coverage', () => {
 
       const body = JSON.parse(response.body);
       expect(body.error.code).toBe('WORKER_UNAVAILABLE');
+    });
+
+    it('returns CONFLICT when the assigned worker does not permit a terminal resume', async () => {
+      mockedSendTaskMessage.mockResolvedValue(err({
+        code: 'worker_type_disabled', message: 'This worker no longer accepts auto',
+      }));
+
+      const response = await server.inject({
+        method: 'POST',
+        url: '/tasks/task-123/messages',
+        headers: { authorization: 'Bearer test-token' },
+        payload: { message: 'Hello' },
+      });
+
+      expect(response.statusCode).toBe(409);
+      expect(response.json()).toMatchObject({
+        error: { code: 'CONFLICT', message: 'This worker no longer accepts auto' },
+      });
     });
 
     it('returns SESSION_EXPIRED for session_expired', async () => {

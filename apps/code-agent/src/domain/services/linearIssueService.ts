@@ -16,6 +16,7 @@ export interface LinearIssueServiceDeps {
 }
 
 export interface EnsureIssueResult {
+  retryable?: boolean;
   /** Undefined when in fallback mode (Linear unavailable) */
   linearIssueId?: string;
   linearIssueTitle: string;
@@ -156,6 +157,7 @@ export function createLinearIssueService(deps: LinearIssueServiceDeps): LinearIs
       const titleResult = await linearAgentClient.generateTitle({
         userId,
         description: taskPrompt,
+        ...(idempotencyKey !== undefined && { deferOnNetworkError: true }),
       });
 
       let title: string;
@@ -163,6 +165,17 @@ export function createLinearIssueService(deps: LinearIssueServiceDeps): LinearIs
 
       if (!titleResult.ok) {
         const failure = titleResult.error;
+        if (failure.retryable === true) {
+          return {
+            linearIssueTitle: '',
+            linearFallback: true,
+            linearFallbackError: failure.message,
+            linearFallbackAlreadyReported: true,
+            retryable: true,
+            linearIssueLabels: [],
+            hasChildren: false,
+          };
+        }
         const reported = failure.alreadyReported === true;
         logger[reported ? 'info' : 'error'](
           reported ? { code: failure.code } : { error: failure },
@@ -183,7 +196,7 @@ export function createLinearIssueService(deps: LinearIssueServiceDeps): LinearIs
         userId,
         title,
         description: `## Code Task\n\n${taskPrompt}\n\n---\n*Created automatically by code-agent*`,
-        ...(idempotencyKey !== undefined && { idempotencyKey }),
+        ...(idempotencyKey !== undefined && { idempotencyKey, deferOnNetworkError: true }),
       });
 
       if (!createResult.ok) {
@@ -198,6 +211,7 @@ export function createLinearIssueService(deps: LinearIssueServiceDeps): LinearIs
           linearIssueType: issueType,
           linearFallback: true,
           linearFallbackError: failure.message,
+          ...(failure.retryable === true && { retryable: true }),
           ...(reported ? { linearFallbackAlreadyReported: true } : {}),
           linearIssueLabels: [],
           hasChildren: false,

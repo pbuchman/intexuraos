@@ -19,7 +19,6 @@ describe('[INT-1461/INT-1470] decideCompletionOutcome', () => {
     it('accept when verifier passed and exit code is 0', () => {
       const out = decideCompletionOutcome({
         verdict: baseVerdict({ passed: true, agentData: { outcome: 'implemented' } }),
-        tier: 'required',
         exitCode: 0,
       });
       expect(out).toEqual({ kind: 'accept', telemetryAccepted: false });
@@ -28,14 +27,13 @@ describe('[INT-1461/INT-1470] decideCompletionOutcome', () => {
     it('accept when passed and exit code undefined', () => {
       const out = decideCompletionOutcome({
         verdict: baseVerdict({ passed: true, agentData: { outcome: 'implemented' } }),
-        tier: 'optional',
         exitCode: undefined,
       });
       expect(out.kind).toBe('accept');
     });
   });
 
-  describe('tier=optional telemetry-only missing', () => {
+  describe('missing memory acknowledgment', () => {
     it('accept and flag telemetryAccepted when only telemetry missing and exit code 0', () => {
       const out = decideCompletionOutcome({
         verdict: baseVerdict({
@@ -43,7 +41,6 @@ describe('[INT-1461/INT-1470] decideCompletionOutcome', () => {
           telemetryMissingFields: ['memory_acknowledgment'],
           agentData: { outcome: 'implemented' },
         }),
-        tier: 'optional',
         exitCode: 0,
       });
       expect(out).toEqual({ kind: 'accept', telemetryAccepted: true });
@@ -55,7 +52,6 @@ describe('[INT-1461/INT-1470] decideCompletionOutcome', () => {
           telemetryMissingFields: ['memory_acknowledgment'],
           agentData: { outcome: 'implemented' },
         }),
-        tier: 'optional',
         exitCode: undefined,
       });
       expect(out.kind).toBe('accept');
@@ -67,7 +63,6 @@ describe('[INT-1461/INT-1470] decideCompletionOutcome', () => {
           telemetryMissingFields: ['memory_acknowledgment'],
           agentData: { outcome: 'implemented' },
         }),
-        tier: 'optional',
         exitCode: 1,
       });
       expect(out.kind).toBe('fail-exit-override');
@@ -79,45 +74,42 @@ describe('[INT-1461/INT-1470] decideCompletionOutcome', () => {
     it('does NOT accept if agentData missing (nothing to build a result from)', () => {
       const out = decideCompletionOutcome({
         verdict: baseVerdict({ telemetryMissingFields: ['memory_acknowledgment'] }),
-        tier: 'optional',
         exitCode: 0,
       });
-      expect(out.kind).not.toBe('accept');
+      expect(out).toEqual({ kind: 'retry', missingFields: ['memory_acknowledgment'] });
     });
   });
 
-  describe('[INT-1470] tier=required telemetry-only missing', () => {
-    it('accept with telemetryAccepted=true (was: retry 3× then fail)', () => {
+  describe('missing memory IDs', () => {
+    it('accept and flag telemetryAccepted for missing memory IDs', () => {
       const out = decideCompletionOutcome({
         verdict: baseVerdict({
           missingFields: [],
           telemetryMissingFields: ['memory_ids_used', 'memory_ids_rejected'],
           agentData: { outcome: 'implemented' },
         }),
-        tier: 'required',
         exitCode: 0,
       });
       expect(out).toEqual({ kind: 'accept', telemetryAccepted: true });
     });
 
-    it('does NOT accept if agentData missing on tier=required telemetry-only (parity with optional)', () => {
+    it('fails on the last attempt when memory IDs and agent data are missing', () => {
       const out = decideCompletionOutcome({
-        verdict: baseVerdict({ telemetryMissingFields: ['memory_acknowledgment'] }),
-        tier: 'required',
+        verdict: baseVerdict({ telemetryMissingFields: ['memory_ids_used'] }),
+        attempt: 3,
         exitCode: 0,
       });
-      expect(out.kind).not.toBe('accept');
+      expect(out).toEqual({ kind: 'fail', missingFields: ['memory_ids_used'] });
     });
   });
 
-  describe('blocking missing (any tier)', () => {
-    it('retry when blocking present and attempts remain, tier=optional', () => {
+  describe('missing deliverables', () => {
+    it('retry when blocking present and attempts remain', () => {
       const out = decideCompletionOutcome({
         verdict: baseVerdict({
           missingFields: ['gh_pr_url'],
           telemetryMissingFields: [],
         }),
-        tier: 'optional',
         exitCode: 0,
         attempt: 1,
         maxAttempts: 3,
@@ -134,7 +126,6 @@ describe('[INT-1461/INT-1470] decideCompletionOutcome', () => {
           missingFields: ['gh_pr_url'],
           telemetryMissingFields: ['memory_acknowledgment'],
         }),
-        tier: 'required',
         exitCode: 0,
         attempt: 1,
         maxAttempts: 3,
@@ -151,7 +142,6 @@ describe('[INT-1461/INT-1470] decideCompletionOutcome', () => {
           missingFields: ['gh_pr_url'],
           telemetryMissingFields: [],
         }),
-        tier: 'optional',
         exitCode: 0,
         attempt: 3,
         maxAttempts: 3,
@@ -167,7 +157,6 @@ describe('[INT-1461/INT-1470] decideCompletionOutcome', () => {
           missingFields: ['fatal_exit_code_137'],
           telemetryMissingFields: [],
         }),
-        tier: 'optional',
         exitCode: undefined,
         attempt: 1,
         maxAttempts: 3,
@@ -184,7 +173,6 @@ describe('[INT-1461/INT-1470] decideCompletionOutcome', () => {
           missingFields: ['fatal_exit_code_139'],
           telemetryMissingFields: [],
         }),
-        tier: 'required',
         exitCode: undefined,
       });
       expect(out.kind).toBe('fail-fatal-exit');
@@ -195,7 +183,6 @@ describe('[INT-1461/INT-1470] decideCompletionOutcome', () => {
     it('fail-exit-override when verdict passed but exit code non-zero', () => {
       const out = decideCompletionOutcome({
         verdict: baseVerdict({ passed: true, agentData: { outcome: 'implemented' } }),
-        tier: 'required',
         exitCode: 1,
       });
       expect(out.kind).toBe('fail-exit-override');
@@ -211,7 +198,6 @@ describe('[INT-1461/INT-1470] decideCompletionOutcome', () => {
       // policy function never silently "succeeds" on a malformed verdict.
       const out = decideCompletionOutcome({
         verdict: baseVerdict({ passed: false }),
-        tier: 'required',
         exitCode: 0,
       });
       expect(out).toEqual({ kind: 'fail', missingFields: [] });

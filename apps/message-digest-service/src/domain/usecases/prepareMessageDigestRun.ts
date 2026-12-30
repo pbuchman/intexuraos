@@ -1,3 +1,4 @@
+import { normalizeTimestamp } from '../normalizeTimestamp.js';
 import type {
   MessageDigestDeliveryReadiness,
   MessageDigestWhatsAppClient,
@@ -121,9 +122,4 @@ export async function prepareMessageDigestRun(
       },
     },
   };
-}
-
-function normalizeTimestamp(value: string): string | null {
-  const timestamp = Date.parse(value);
-  return Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : null;
 }

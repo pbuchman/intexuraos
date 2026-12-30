@@ -30,7 +30,7 @@ export function detectEmptyMemoryFields(
 
 /** Field names that represent memory-acknowledgment telemetry, not deliverable
  * contract. Used by `partitionMissingFields` so the dispatcher can route
- * telemetry-only misses to tier-aware acceptance instead of a hard fail. */
+ * telemetry-only misses to acceptance with a warning. */
 export const TELEMETRY_FIELD_NAMES: ReadonlySet<string> = new Set([
   'memory_acknowledgment',
   'memory_ids_used',

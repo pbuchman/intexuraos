@@ -446,6 +446,18 @@ describe('createInternalHttpClient', () => {
     expect(result).toEqual({ ok: true, value: envelope });
   });
 
+  it('preserves the successful HTTP status when the decoder needs it', async () => {
+    const body = { success: true, data: {} };
+    nock(BASE).get('/strict-envelope').reply(202, body);
+    const client = createInternalHttpClient({ baseUrl: BASE, token: 'secret', logger: noopLogger });
+    const result = await client.request({
+      method: 'GET',
+      path: '/strict-envelope',
+      responseMode: 'raw-with-status',
+    });
+    expect(result).toEqual({ ok: true, value: { status: 202, body } });
+  });
+
   it('extraHeaders are propagated to the outbound request', async () => {
     nock(BASE).get('/h').matchHeader('x-foo', 'bar').reply(200, { success: true, data: 'ok' });
 

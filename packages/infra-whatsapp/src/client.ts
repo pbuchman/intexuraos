@@ -12,6 +12,7 @@ import type {
 } from './types.js';
 
 const WHATSAPP_API_VERSION = 'v22.0';
+const SEND_TIMEOUT_MS = 30_000;
 const MEDIA_DOWNLOAD_TIMEOUT_MS = 30000;
 const MARK_AS_READ_TIMEOUT_MS = 30000; // Increased to match media download timeout for slow networks
 
@@ -57,6 +58,8 @@ export function createWhatsAppClient(config: WhatsAppConfig): WhatsAppClient {
         payload.context = { message_id: params.replyToMessageId };
       }
 
+      const signal = AbortSignal.timeout(SEND_TIMEOUT_MS);
+      let statusCode: number | undefined;
       try {
         const response = await fetch(url, {
           method: 'POST',
@@ -65,36 +68,52 @@ export function createWhatsAppClient(config: WhatsAppConfig): WhatsAppClient {
             'Content-Type': 'application/json',
           },
           body: JSON.stringify(payload),
+          signal,
         });
 
+        statusCode = response.status;
+        // Graph may echo private input. Only propagate a bounded code and HTTP status.
+        const data = (await response.json().catch((error: unknown) => {
+          if (error instanceof SyntaxError) return null;
+          throw error;
+        })) as {
+          error?: { code?: unknown };
+          messages?: { id?: unknown }[];
+        } | null;
         if (!response.ok) {
-          const errorBody = await response.text();
+          const code = data?.error?.code;
           return err({
             code: 'API_ERROR',
-            message: `WhatsApp API error: ${String(response.status)} - ${errorBody}`,
+            message: `WhatsApp API error: ${String(response.status)}`,
             statusCode: response.status,
+            ...(typeof code === 'number' && Number.isInteger(code) && code >= 0 && code <= 999_999
+              ? { providerCode: code }
+              : {}),
           });
         }
 
-        const data = (await response.json()) as {
-          messaging_product: string;
-          contacts: { input: string; wa_id: string }[];
-          messages: { id: string }[];
-        };
-
-        const messageId = data.messages[0]?.id;
-        if (messageId === undefined) {
+        const messageId = Array.isArray(data?.messages) ? data.messages[0]?.id : undefined;
+        if (typeof messageId !== 'string' || messageId.trim() === '') {
           return err({
             code: 'API_ERROR',
             message: 'No message ID returned from WhatsApp API',
+            statusCode: response.status,
           });
         }
 
         return ok({ messageId });
       } catch (error) {
+        const status = statusCode === undefined ? {} : { statusCode };
+        if (
+          signal.aborted ||
+          (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError'))
+        ) {
+          return err({ code: 'TIMEOUT', message: 'WhatsApp message send timed out', ...status });
+        }
         return err({
           code: 'NETWORK_ERROR',
-          message: `Failed to send WhatsApp message: ${getErrorMessage(error)}`,
+          message: 'Failed to send WhatsApp message',
+          ...status,
         });
       }
     },

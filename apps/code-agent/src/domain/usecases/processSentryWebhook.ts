@@ -53,6 +53,7 @@ export interface ProcessSentryWebhookInput {
   baseBranch: string;
   verifySignature: VerifySentrySignature;
   parseIssueEvent: ParseSentryIssueEvent;
+  linearDependenciesReady: (needsTitle: boolean) => Promise<boolean>;
 }
 
 export type ProcessSentryWebhookResult =
@@ -406,6 +407,17 @@ export async function processSentryWebhook(
     });
   }
 
+  // The sender retains automatic deliveries on 503. Release the lease so its
+  // next attempt can proceed immediately, including after a partial checkpoint.
+  if (!await input.linearDependenciesReady(reservation.linearIssueId === undefined)) {
+    const message = 'Linear dependencies are not ready';
+    return await failReservation({
+      result: { ok: false, reason: 'retryable', message },
+      reason: message,
+      linearIssueId: reservation.linearIssueId,
+    });
+  }
+
   const issueResult = await linearIssueService.ensureIssueExists({
     userId: automationUserId,
     taskPrompt: injectionResult.value,
@@ -417,7 +429,7 @@ export async function processSentryWebhook(
   if (issueResult.linearFallback || issueResult.linearIssueId === undefined) {
     const message = issueResult.linearFallbackError ?? 'Failed to create or link Linear issue for Sentry issue';
     return await failReservation({
-      result: { ok: false, reason: 'internal_error', message },
+      result: { ok: false, reason: issueResult.retryable === true ? 'retryable' : 'internal_error', message },
       reason: message,
     });
   }

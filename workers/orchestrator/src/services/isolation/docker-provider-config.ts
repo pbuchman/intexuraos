@@ -1,5 +1,7 @@
 export interface DockerProviderConfig {
   imageName: string;
+  errorHubConnectAddress?: string;
+  errorHubTokenFile?: string;
   imagePullPolicy: 'always' | 'if-not-present';
   networkName: string;
   maxConcurrent: number;

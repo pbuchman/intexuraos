@@ -19,6 +19,7 @@ import type {
 import {
   formatMessageDigestDateTime,
   getMessageDigestDeliveryStatusLabel,
+  isMessageDigestRunTerminal,
 } from '@/types/messageDigests';
 
 export function WhatsAppMessageDigestHistoryPage(): React.JSX.Element {
@@ -49,7 +50,7 @@ export function WhatsAppMessageDigestHistoryPage(): React.JSX.Element {
     ]
   );
   const history = useMessageDigestHistory(definitionId, options);
-  const hasActiveRun = history.items.some((run) => !isRunTerminal(run));
+  const hasActiveRun = history.items.some((run) => !isMessageDigestRunTerminal(run));
 
   useEffect(() => {
     if (!hasActiveRun || history.isRefreshing) return;
@@ -325,7 +326,7 @@ function HistoryTable({
               <td className="px-4 py-4">
                 <HistoryStatus
                   value={getMessageDigestProcessingStageLabel(run.processingStage)}
-                  active={!isRunTerminal(run)}
+                  active={!isMessageDigestRunTerminal(run)}
                 />
               </td>
               <td className="px-4 py-4">
@@ -375,7 +376,7 @@ function HistoryCards({
           <div className="mt-3 grid grid-cols-2 gap-3">
             <HistoryStatus
               value={getMessageDigestProcessingStageLabel(run.processingStage)}
-              active={!isRunTerminal(run)}
+              active={!isMessageDigestRunTerminal(run)}
             />
             <HistoryStatus
               value={getMessageDigestDeliveryStatusLabel(run.delivery.status)}
@@ -441,12 +442,6 @@ function formatDuration(run: MessageDigestRun): string {
   if (seconds < 60) return `${String(seconds)}s`;
   const minutes = Math.floor(seconds / 60);
   return `${String(minutes)}m ${String(seconds % 60)}s`;
-}
-
-function isRunTerminal(run: MessageDigestRun): boolean {
-  if (run.generationStatus === 'queued' || run.generationStatus === 'processing') return false;
-  if (run.generationStatus !== 'completed') return true;
-  return run.delivery.status !== 'pending';
 }
 
 function HistoryLoading(): React.JSX.Element {

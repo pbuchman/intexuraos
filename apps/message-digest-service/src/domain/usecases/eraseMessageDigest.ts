@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { normalizeTimestamp } from '../normalizeTimestamp.js';
 import type { MessageDigestErasureRequest } from '../models/messageDigestErasure.js';
 import type { MessageDigestStore } from '../ports/messageDigestStore.js';
 
@@ -134,11 +135,6 @@ function toView(request: MessageDigestErasureRequest): MessageDigestErasureView 
     completedAt: request.completedAt,
     nextAction: completed ? null : 'resume_delete',
   };
-}
-
-function normalizeTimestamp(value: string): string | null {
-  const timestamp = Date.parse(value);
-  return Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : null;
 }
 
 function digest(parts: readonly string[]): string {

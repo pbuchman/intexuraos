@@ -5921,7 +5921,7 @@ function renderCalendarQueryFallbackReply(
   if (result['mode'] === 'count') {
     return renderCalendarCountFallback(
       count as number,
-      readString(result, 'query'),
+      readNonEmptyString(result, 'query'),
       result['truncated'] === true,
       replyLanguage
     );
@@ -5958,8 +5958,8 @@ function renderTodayAndTomorrowCalendarList(
   runtimeTimeZone: string
 ): string | undefined {
   if (
-    readString(result, 'timeMin') !== scope.today.timeMin ||
-    readString(result, 'timeMax') !== scope.tomorrow.timeMax ||
+    readNonEmptyString(result, 'timeMin') !== scope.today.timeMin ||
+    readNonEmptyString(result, 'timeMax') !== scope.tomorrow.timeMax ||
     typeof result['truncated'] !== 'boolean'
   ) {
     return undefined;
@@ -6025,8 +6025,8 @@ function calendarEventCoveredDays(
   const end = readRecord(event, 'end');
   if (start === undefined || end === undefined) return undefined;
 
-  const startDate = readString(start, 'date');
-  const endDate = readString(end, 'date');
+  const startDate = readNonEmptyString(start, 'date');
+  const endDate = readNonEmptyString(end, 'date');
   if (startDate !== undefined || endDate !== undefined) {
     if (
       startDate === undefined ||
@@ -6048,8 +6048,8 @@ function calendarEventCoveredDays(
     ];
   }
 
-  const startDateTime = readString(start, 'dateTime');
-  const endDateTime = readString(end, 'dateTime');
+  const startDateTime = readNonEmptyString(start, 'dateTime');
+  const endDateTime = readNonEmptyString(end, 'dateTime');
   if (startDateTime === undefined || endDateTime === undefined) return undefined;
   const startInstant = Date.parse(startDateTime);
   const endInstant = Date.parse(endDateTime);
@@ -6107,7 +6107,7 @@ function renderCalendarEventFallback(
     options?.displayTimeZone
   );
   if (renderedStart === undefined) return undefined;
-  const location = readString(event, 'location');
+  const location = readNonEmptyString(event, 'location');
   const renderedLocation =
     location === undefined
       ? ''
@@ -6121,18 +6121,18 @@ function renderCalendarEventStart(
   runtimeTimeZone: string,
   displayTimeZone?: string
 ): string | undefined {
-  const dateTime = readString(start, 'dateTime');
+  const dateTime = readNonEmptyString(start, 'dateTime');
   if (dateTime !== undefined) {
     if (Number.isNaN(new Date(dateTime).getTime())) return undefined;
     return formatCalendarConfirmationDateTime(
       dateTime,
-      displayTimeZone ?? readString(start, 'timeZone'),
+      displayTimeZone ?? readNonEmptyString(start, 'timeZone'),
       runtimeTimeZone,
       replyLanguage
     );
   }
 
-  const date = readString(start, 'date');
+  const date = readNonEmptyString(start, 'date');
   if (date === undefined || !isValidCalendarDate(date)) return undefined;
   return new Intl.DateTimeFormat(CALENDAR_QUERY_FALLBACK_TEXT[replyLanguage].locale, {
     timeZone: 'UTC',
@@ -6183,7 +6183,7 @@ function buildCompletedReply(
     };
   }
 
-  const resourceUrl = readString(result, 'resourceUrl');
+  const resourceUrl = readNonEmptyString(result, 'resourceUrl');
   const absoluteResourceUrl = toObjectCtaUrl(resourceUrl, webAppUrl);
   if (absoluteResourceUrl !== undefined) {
     if (toolName === 'create_note') {
@@ -6225,7 +6225,7 @@ function buildCompletedReply(
     return { reply: `${fallbackReply.trim()} ${resourceUrl}`.trim() };
   }
 
-  const htmlLink = readString(result, 'htmlLink');
+  const htmlLink = readNonEmptyString(result, 'htmlLink');
   const absoluteHtmlLink = toAbsoluteUrl(htmlLink);
   if (
     (toolName === 'create_calendar_event' || toolName === 'update_calendar_event') &&
@@ -6245,7 +6245,7 @@ function buildCompletedReply(
     };
   }
 
-  const url = readString(result, 'url');
+  const url = readNonEmptyString(result, 'url');
   const absoluteUrl = toAbsoluteUrl(url);
   if (toolName === 'create_link' && absoluteUrl !== undefined) {
     return {
@@ -6259,7 +6259,7 @@ function buildCompletedReply(
     };
   }
 
-  const message = readString(result, 'message');
+  const message = readNonEmptyString(result, 'message');
   if (toolName === 'save_external' && message !== undefined) {
     return { reply: COMPLETED_REPLIES.save_external[replyLanguage] };
   }
@@ -6328,17 +6328,12 @@ function renderPreferenceOverlayItems(result: Record<string, unknown>): string |
   for (const [index, item] of items.entries()) {
     if (typeof item !== 'object' || item === null || Array.isArray(item)) return undefined;
     const record = item as Record<string, unknown>;
-    const id = readString(record, 'id');
-    const text = readString(record, 'text');
+    const id = readNonEmptyString(record, 'id');
+    const text = readNonEmptyString(record, 'text');
     if (id === undefined || text === undefined) return undefined;
     renderedItems.push(`${String(index + 1)}. (id: ${id}) ${JSON.stringify(text)}`);
   }
   return [`User Preferences v${String(currentVersion)}:`, ...renderedItems].join('\n');
-}
-
-function readString(record: Record<string, unknown>, key: string): string | undefined {
-  const value = record[key];
-  return typeof value === 'string' && value.trim() !== '' ? value : undefined;
 }
 
 function toObjectCtaUrl(value: string | undefined, baseUrl: string): string | undefined {

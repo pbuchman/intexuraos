@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type SpawnSyncReturns } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -123,6 +123,16 @@ describe('Home PROD listener ownership', () => {
     // the validator under a different uid without modifying the daemon fixture.
     const rootCaller = process.getuid?.() === 0;
     const args = fixture([appPid], port, listenerPid);
+    // In a single-user Linux container even PID 1 can belong to the caller.
+    // Supply a distinct caller uid only in that fixture, retaining real daemon lookup.
+    if (
+      !rootCaller &&
+      process.platform === 'linux' &&
+      /^Uid:\s+(\d+)/mu.exec(readFileSync('/proc/1/status', 'utf8'))?.[1] ===
+        String(process.getuid?.())
+    ) {
+      args.unshift('--import', 'data:text/javascript,process.getuid = () => 0');
+    }
     const rejected = spawnSync(process.execPath, [...args, String(rootCaller ? process.pid : 1)], {
       encoding: 'utf8',
       ...(rootCaller ? { uid: 65534, gid: 65534 } : {}),

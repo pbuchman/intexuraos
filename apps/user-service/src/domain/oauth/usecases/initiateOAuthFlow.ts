@@ -56,13 +56,3 @@ export function initiateOAuthFlow(
     state,
   };
 }
-
-/**
- * Factory to create a bound initiateOAuthFlow use case.
- */
-export function createInitiateOAuthFlowUseCase(
-  googleOAuthClient: GoogleOAuthClient,
-  logger: Logger
-): (input: InitiateOAuthFlowInput) => InitiateOAuthFlowResult {
-  return (input) => initiateOAuthFlow(input, { googleOAuthClient, logger });
-}

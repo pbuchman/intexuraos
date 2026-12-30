@@ -53,7 +53,7 @@ If Matrix accepts a scheduled prompt and WhatsApp still reports `awaiting_ingres
 
 ### Operational Monitoring
 
-Internal-authenticated `GET /internal/monitoring/status` returns the `calendar_schedule_tick` heartbeat, notification summary, and Firestore monitoring diagnostics. Heartbeats persist across restarts. Process-lifetime snapshot caches watch active schedules and a seven-day run window, avoiding a fresh history query on each status request. `resumeCutoff` keeps earlier runs as history rather than current monitoring work.
+Internal-authenticated `GET /internal/monitoring/status` returns the `calendar_schedule_tick` heartbeat, notification summary, and Firestore monitoring diagnostics. Heartbeats persist across restarts. Process-lifetime snapshot caches watch active schedules and a seven-day run window, avoiding a fresh history query on each status request. When a Firestore stream is reopening, the status probe waits one second and checks both caches once more. A second failure reaches the normal error handler. Other watch errors propagate immediately. The probe never substitutes stale data. `resumeCutoff` keeps earlier runs as history rather than current monitoring work.
 
 Every internal route must call `logIncomingRequest()` before auth validation.
 

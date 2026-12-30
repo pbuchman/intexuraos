@@ -102,17 +102,6 @@ No TODO, FIXME, HACK, or XXX comments found in codebase.
 
 ---
 
-## Deprecations
-
-| Item                         | Location                                            | Replacement                        | Deadline |
-| ---------------------------- | --------------------------------------------------- | ---------------------------------- | -------- |
-| `buildSummaryPrompt()`       | `src/infra/pagesummary/buildSummaryRepairPrompt.ts` | `summaryPrompt.build()`            | None     |
-| `buildSummaryRepairPrompt()` | `src/infra/pagesummary/buildSummaryRepairPrompt.ts` | `summaryRepairPrompt.build()`      | None     |
-
-**Note:** The convenience functions are deprecated in favour of the PromptBuilder pattern. The legacy `Crawl4AIClient` has been fully removed in v3.5.0 and replaced by the Cloudflare Browser Rendering client (`cloudflareMarkdownClient.ts`).
-
----
-
 ## Resolved Issues
 
 | Date       | Issue                                                     | Resolution                                                       |

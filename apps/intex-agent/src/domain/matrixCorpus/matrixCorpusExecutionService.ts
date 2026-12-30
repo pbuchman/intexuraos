@@ -42,6 +42,7 @@ import type {
   MatrixCorpusLlmCallContextV1,
   MatrixCorpusProviderCallUsageV1,
 } from '@intexuraos/llm-contract';
+import { stableJson } from '../stableJson.js';
 
 type IngestClaims = Extract<
   MatrixCorpusAttestationClaimsV1,
@@ -1191,18 +1192,4 @@ function providerCallKey(context: MatrixCorpusLlmCallContextV1): string {
 
 function isSafeTokenCount(value: number): boolean {
   return Number.isSafeInteger(value) && value >= 0;
-}
-
-function stableJson(value: unknown): string {
-  return JSON.stringify(sortValue(value));
-}
-
-function sortValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sortValue);
-  if (value === null || typeof value !== 'object') return value;
-  return Object.fromEntries(
-    Object.entries(value)
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([key, nested]) => [key, sortValue(nested)])
-  );
 }

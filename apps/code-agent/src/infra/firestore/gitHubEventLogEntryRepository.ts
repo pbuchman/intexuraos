@@ -11,19 +11,9 @@ import type {
   GitHubEventLogEntryRepository,
   GitHubEventLogEntryRepositoryError,
 } from '../../domain/repositories/gitHubEventLogEntryRepository.js';
+import { toDate } from './toDate.js';
 
 const COLLECTION_NAME = 'github-event-log-entries';
-
-function toDate(value: unknown): Date {
-  if (value instanceof Date) {
-    return value;
-  }
-  if (value !== null && typeof value === 'object' && 'toDate' in value) {
-    const timestamp = value as { toDate: () => Date };
-    return timestamp.toDate();
-  }
-  return new Date(String(value));
-}
 
 function toEntry(
   id: string,

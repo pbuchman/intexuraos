@@ -175,34 +175,3 @@ function parseSummaryResponseInternal(content: string): ParsedSummary {
     wordCount: countWords(finalContent),
   };
 }
-
-/**
- * Parses and validates an LLM-generated summary response (for testing without logger).
- *
- * @param content - Raw content from LLM response
- * @returns Result with parsed summary or ParseError
- */
-export function parseSummaryResponseSync(content: string): Result<ParsedSummary, ParseError> {
-  try {
-    return ok(parseSummaryResponseInternal(content));
-  } catch (error) {
-    const errorMessage = getErrorMessage(error, 'Unknown parse error');
-
-    const detailedMessage = createDetailedParseErrorMessage({
-      errorMessage,
-      llmResponse: content,
-      expectedSchema: EXPECTED_SCHEMA,
-      operation: 'parseSummaryResponse',
-    });
-
-    /* v8 ignore start -- ts-type: only ParseValidationError is thrown -- catch(unknown) fallback unreachable @preserve */
-    const code = error instanceof ParseValidationError ? error.code : 'EMPTY';
-    /* v8 ignore stop @preserve */
-
-    return err({
-      code,
-      message: detailedMessage,
-    });
-  }
-}
-

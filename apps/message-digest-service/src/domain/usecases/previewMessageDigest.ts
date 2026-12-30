@@ -1,4 +1,5 @@
 import type { MessageDigestSourceMessage } from '@intexuraos/llm-prompts';
+import { normalizeTimestamp } from '../normalizeTimestamp.js';
 import type { MessageDigestSchedule } from '../models/messageDigestDefinition.js';
 import type {
   MessageDigestAggregator,
@@ -236,9 +237,4 @@ function normalizeInput(input: PreviewMessageDigestInput): PreviewMessageDigestI
 
 function isInstructionTemplate(value: string): boolean {
   return value === 'fishing_group' || value === 'direct_sentiment' || value === 'custom';
-}
-
-function normalizeTimestamp(value: string): string | null {
-  const timestamp = Date.parse(value);
-  return Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : null;
 }

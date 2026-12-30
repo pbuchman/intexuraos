@@ -384,6 +384,5 @@ apps/bookmarks-agent/src/
   services.ts                        # DI container
   server.ts                          # Fastify setup with Swagger
   openapi.config.ts                  # OpenAPI/Swagger configuration
-  config.ts                          # Configuration loading
   index.ts                           # Entry point
 ```

@@ -125,6 +125,7 @@ RUN mkdir -p /repo /secrets /tmp /home/claude/.claude /home/claude/.config/gclou
 # /home/claude is tmpfs so image contents are wiped — entrypoint.sh copies these at startup
 # NOTE: Build context is workspace root (.), so paths are root-relative
 COPY --chown=claude:claude docker/code-worker/config-defaults/claude.json /opt/claude-defaults/.claude.json
+COPY --chmod=755 docker/code-worker/sentrybox-mcp.mjs /usr/local/bin/sentrybox-mcp.mjs
 COPY --chown=claude:claude docker/code-worker/config-defaults/codex-config.toml /opt/codex-home/.codex/config.toml
 
 # Bake forced pnpm/npm defaults so lifecycle scripts cannot run from a tampered

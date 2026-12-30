@@ -8,6 +8,7 @@ import { createWhatsAppClient, type WhatsAppClient } from '@intexuraos/infra-wha
 import type {
   WhatsAppError,
   MediaUrlInfo,
+  SendMessageError,
   SendMessageResult,
   WhatsAppCloudApiPort,
 } from '../../domain/whatsapp/index.js';
@@ -64,7 +65,7 @@ export class WhatsAppCloudApiAdapter implements WhatsAppCloudApiPort {
     recipientPhone: string,
     message: string,
     replyToMessageId?: string
-  ): Promise<Result<SendMessageResult, WhatsAppError>> {
+  ): Promise<Result<SendMessageResult, SendMessageError>> {
     logger.info(
       { messageLength: message.length, hasReplyToMessageId: replyToMessageId !== undefined },
       'Sending WhatsApp message'
@@ -84,10 +85,15 @@ export class WhatsAppCloudApiAdapter implements WhatsAppCloudApiPort {
     const result = await client.sendTextMessage(params);
 
     if (!result.ok) {
-      logger.error({ code: result.error.code }, 'Failed to send message');
+      // The reply use case reports the failure once with part and delivery context.
+      const { code, message: errorMessage, statusCode, providerCode } = result.error;
       return err({
         code: 'INTERNAL_ERROR',
-        message: result.error.message,
+        message: errorMessage,
+        ...(statusCode === undefined ? {} : { httpStatus: statusCode }),
+        ...(providerCode === undefined ? {} : { providerCode }),
+        ...(code === 'TIMEOUT' && { transportFailure: 'timeout' as const }),
+        ...(code === 'NETWORK_ERROR' && { transportFailure: 'transport_error' as const }),
       });
     }
 

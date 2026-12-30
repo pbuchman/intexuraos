@@ -260,7 +260,6 @@ apps/notes-agent/src/
     noteRoutes.test.ts         # Public endpoint tests
     testUtils.ts               # JWKS server, token creation, test context setup
     usecases.test.ts           # Domain use case unit tests
-  config.ts                    # Config type + loadConfig()
   services.ts                  # DI container (ServiceContainer with NoteRepository)
   server.ts                    # Fastify server builder, plugins, OpenAPI, health check
   index.ts                     # Entry point: env validation, Sentry init, server start

@@ -53,7 +53,7 @@ import {
   type ExternalSaveToolClient,
 } from './domain/agent/toolExecutor.js';
 import {
-  handleIncomingMessage,
+  prepareIncomingMessage,
   type HandleIncomingMessageDeps,
   type IdGenerator,
   type IntexAgentRuntimeSnapshot,
@@ -69,6 +69,7 @@ import type {
 } from './domain/testConversation/testConversationTypes.js';
 import { FirestorePreferencesRepository } from './infra/firestore/preferencesRepository.js';
 import { FirestorePromptPreferencesRepository } from './infra/firestore/promptPreferencesRepository.js';
+import { deduplicateTranscriptions } from './infra/firestore/transcriptionReceipts.js';
 import { FirestoreSessionRepository } from './infra/firestore/sessionRepository.js';
 import { createExternalSaveClient } from './infra/http/externalSaveClient.js';
 import { createWhatsAppReplyPublisher } from './infra/pubsub/whatsappReplyPublisher.js';
@@ -816,9 +817,9 @@ export async function initServices(config: ServiceConfig): Promise<void> {
   const { incomingMessageHandler, testConversationRunner } = composeIntexAgentExecutionServices({
     catalogClient,
     logger,
-    createOrdinaryIncomingMessageHandler: (handlerLogger) => ({
-      async handle(input): ReturnType<IncomingMessageHandler['handle']> {
-        return await handleIncomingMessage(input, {
+    createOrdinaryIncomingMessageHandler: (handlerLogger) =>
+      deduplicateTranscriptions(firestore, (input) =>
+        prepareIncomingMessage(input, {
           sessionRepository,
           runner,
           replyPublisher,
@@ -834,9 +835,8 @@ export async function initServices(config: ServiceConfig): Promise<void> {
             confirmationId: () => `intex_confirmation_${randomUUID()}`,
           },
           sessionTimeoutMs: config.sessionTimeoutMs,
-        });
-      },
-    }),
+        })
+      ),
     createTestConversationRunner: (evaluatorCatalogClient) =>
       createTestConversationRunnerService({
         config,

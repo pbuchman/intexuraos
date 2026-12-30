@@ -24,6 +24,17 @@ import type {
 } from '../../../../domain/ports/linearAgentClient.js';
 import { fetchLinearAgent } from '../linear-fetch-util.js';
 
+// Only failures before connecting are safe to replay for billed title generation.
+const CONNECT_FAILURES = new Set([
+  'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'EAI_AGAIN', 'ENOTFOUND', 'UND_ERR_CONNECT_TIMEOUT',
+]);
+
+function deferredNetworkFailure(logger: Logger, operation: string, networkCode?: string): LinearAgentError {
+  const diagnostics = networkCode === undefined ? {} : { networkCode };
+  logger.warn({ [SKIP_SENTRY_KEY]: true, operation, ...diagnostics }, 'Deferring Linear operation for redelivery');
+  return { code: 'UNAVAILABLE', message: 'Linear connection unavailable', retryable: true, alreadyReported: true };
+}
+
 function safeNetworkReason(error: unknown): string {
   const reason = /\b(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|UND_ERR_CONNECT_TIMEOUT)\b/.exec(getErrorMessage(error))?.[0];
   return reason ?? 'Network request failed';
@@ -113,14 +124,29 @@ export function createIssueEndpoints(deps: IssueEndpointsDeps): IssueEndpoints {
         return err({ code: 'UNKNOWN', message: 'Invalid response from linear-agent', alreadyReported: true });
       }
 
+      // The key makes redelivery safe even when the response was lost after creation.
+      if (
+        (result.kind === 'timeout' || result.kind === 'network-error') &&
+        request.deferOnNetworkError === true &&
+        request.idempotencyKey !== undefined &&
+        request.idempotencyKey.trim() !== ''
+      ) {
+        return err(deferredNetworkFailure(
+          logger, 'createIssue', result.kind === 'timeout' ? 'ETIMEDOUT' : result.networkCode
+        ));
+      }
+
       if (result.kind === 'timeout') {
         logger.error({ timeoutMs }, 'linear-agent request timed out');
         return err({ code: 'UNAVAILABLE', message: 'Request timed out', alreadyReported: true });
       }
 
       if (result.kind === 'network-error') {
-        logger.error({ error: result.error }, 'linear-agent request failed');
-        return err({ code: 'UNKNOWN', message: getErrorMessage(result.error), alreadyReported: true });
+        logger.error(
+          { error: new Error(result.networkCode ?? safeNetworkReason(result.error)), networkCode: result.networkCode },
+          'linear-agent request failed'
+        );
+        return err({ code: 'UNKNOWN', message: 'Network request failed', alreadyReported: true });
       }
 
       logger.info(
@@ -306,7 +332,17 @@ export function createIssueEndpoints(deps: IssueEndpointsDeps): IssueEndpoints {
       }
 
       if (result.kind === 'network-error') {
-        logger.error({ error: result.error }, 'linear-agent generateTitle request failed');
+        if (
+          request.deferOnNetworkError === true &&
+          result.networkCode !== undefined &&
+          CONNECT_FAILURES.has(result.networkCode)
+        ) {
+          return err(deferredNetworkFailure(logger, 'generateTitle', result.networkCode));
+        }
+        logger.error(
+          { error: new Error(result.networkCode ?? safeNetworkReason(result.error)), networkCode: result.networkCode },
+          'linear-agent generateTitle request failed'
+        );
         return err({ code: 'UNKNOWN', message: getErrorMessage(result.error), alreadyReported: true });
       }
 

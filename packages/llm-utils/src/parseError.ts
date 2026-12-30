@@ -198,12 +198,6 @@ export function formatZodErrors(error: ZodError): string {
         return `${pathStr}: expected ${expected}, received "${issue.received}"`;
       }
 
-      if (issue.code === 'invalid_union') {
-        // Union errors don't provide detailed options in a type-safe way
-        // Use the default message
-        return `${pathStr}: ${issue.message}`;
-      }
-
       return `${pathStr}: ${issue.message}`;
     })
     .join('; ');

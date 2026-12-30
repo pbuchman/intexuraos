@@ -250,7 +250,7 @@ Generates prose summaries with automatic repair on parse failures.
 - Prompt includes "Write in SAME LANGUAGE as original content" instruction
 - Content focus section guides LLM to summarize actual page content, not platform descriptions (INT-533)
 - Main content selection uses URL, title, and description hints to identify the primary content block and skip site chrome (INT-1206)
-- Both `summaryPrompt` and `summaryRepairPrompt` implement `PromptBuilder` with `version: '2.0.0'`
+- Both `summaryPrompt` and `summaryRepairPrompt` implement `PromptBuilder` with `version: '2.0.1'`
 
 ### parseSummaryResponse
 
@@ -355,7 +355,7 @@ All required vars are validated at startup via `validateRequiredEnv()`. `INTEXUR
 
 **Rate limiting (429)** — Cloudflare 429 responses return `RATE_LIMITED` error code, distinct from general `API_ERROR`.
 
-**PromptBuilder versioning** — Both `summaryPrompt` and `summaryRepairPrompt` use the `PromptBuilder` interface with semver `version: '2.0.0'`. Bump the version when changing prompt content.
+**PromptBuilder versioning** — Both `summaryPrompt` and `summaryRepairPrompt` use the `PromptBuilder` interface with semver `version: '2.0.1'`. Bump the version when changing prompt content.
 
 **SentryBox logging** — Uses `createAppLogger()` from `@intexuraos/infra-sentry` for automatic error forwarding to SentryBox.
 
@@ -389,7 +389,7 @@ apps/web-agent/src/
       cloudflareMarkdownClient.ts # Cloudflare Browser Rendering client (with RATE_LIMITED handling)
       llmSummarizer.ts           # User's LLM summarization (with platform fallback)
       parseSummaryResponse.ts    # Response validation
-      buildSummaryRepairPrompt.ts # PromptBuilder prompts v2.0.0 (with content focus + main content selection)
+      buildSummaryRepairPrompt.ts # PromptBuilder prompts v2.0.1 (with content focus + main content selection)
   routes/
     internalRoutes.ts            # /internal/* endpoints
     schemas/

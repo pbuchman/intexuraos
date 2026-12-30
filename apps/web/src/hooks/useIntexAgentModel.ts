@@ -121,11 +121,7 @@ class IntexAgentModelPump {
       this.dispose();
       return;
     }
-    if (selector.revision < this.confirmed.revision) return;
-    if (selector.revision === this.confirmed.revision) {
-      if (selector.explicitModel !== this.confirmed.explicitModel) return;
-      return;
-    }
+    if (selector.revision <= this.confirmed.revision) return;
     this.confirmed = selector;
     if (this.active === undefined && this.queued === undefined && this.recovery === undefined) {
       this.visibleIntent = selector.explicitModel;

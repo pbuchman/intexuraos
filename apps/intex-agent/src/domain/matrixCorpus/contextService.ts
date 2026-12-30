@@ -34,6 +34,7 @@ import {
   MatrixCorpusStrictToolMockError,
   type MatrixCorpusStrictPreferenceOverlay,
 } from './strictToolMockExecutor.js';
+import { stableJson } from '../stableJson.js';
 
 const CONTEXT_TTL_MS = 24 * 60 * 60 * 1000;
 const EVALUATOR_MODEL = MATRIX_CORPUS_EVALUATOR_MODEL;
@@ -743,20 +744,6 @@ function matchesMutationReplay(
 
 function overlayRejected(): MatrixCorpusStrictToolMockError {
   return new MatrixCorpusStrictToolMockError('safety_stop', 'PREFERENCE_OVERLAY_REJECTED');
-}
-
-function stableJson(value: unknown): string {
-  return JSON.stringify(sortValue(value));
-}
-
-function sortValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sortValue);
-  if (value === null || typeof value !== 'object') return value;
-  return Object.fromEntries(
-    Object.entries(value)
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([key, nested]) => [key, sortValue(nested)])
-  );
 }
 
 function manifestForContext(

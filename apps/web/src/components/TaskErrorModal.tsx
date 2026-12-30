@@ -1,9 +1,10 @@
 import { useState, useEffect } from 'react';
 import { X, ChevronDown, ChevronUp } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 import { Button } from './ui/Button.js';
 import { Modal } from '@/components/ui/Modal';
 import type { ApiError } from '@/services/apiClient.js';
-import { getErrorConfig } from '@/services/errorConfig.js';
+import { getErrorConfig, type ErrorAction } from '@/services/errorConfig.js';
 
 interface TaskErrorModalProps {
   isOpen: boolean;
@@ -19,6 +20,7 @@ export function TaskErrorModal({
   onRetry,
 }: TaskErrorModalProps): React.JSX.Element | null {
   const [showDetails, setShowDetails] = useState(false);
+  const navigate = useNavigate();
 
   useEffect(() => {
     if (!isOpen) {
@@ -28,46 +30,22 @@ export function TaskErrorModal({
 
   if (error === null) return null;
 
-  const config = getErrorConfig(error, {
-    onClose,
-    onRetry: onRetry ?? onClose,
-    navigate: (path) => {
-      window.location.href = path;
-    },
-  });
+  const config = getErrorConfig(error);
   const Icon = config.icon;
   const message = config.getMessage(error);
 
-  const handlePrimaryAction = (): void => {
-    // For retry action, call the onRetry callback
-    if (config.primaryAction?.label === 'Try again' && onRetry !== undefined) {
-      onRetry();
-      return;
+  const handleAction = (action: ErrorAction | undefined): void => {
+    switch (action?.action) {
+      case 'navigate':
+        void navigate(action.navigateTo);
+        break;
+      case 'retry':
+        onRetry?.();
+        break;
+      case 'close':
+        onClose();
+        break;
     }
-    // For other actions, execute the configured action
-    config.primaryAction?.getAction(error, {
-      onClose,
-      onRetry: onRetry ?? onClose,
-      navigate: (path) => {
-        window.location.href = path;
-      },
-    })();
-  };
-
-  const handleSecondaryAction = (): void => {
-    // For close action, just close the modal
-    if (config.secondaryAction?.label === 'Cancel' || config.secondaryAction?.label === 'Close') {
-      onClose();
-      return;
-    }
-    // For other actions, execute the configured action
-    config.secondaryAction?.getAction(error, {
-      onClose,
-      onRetry: onRetry ?? onClose,
-      navigate: (path) => {
-        window.location.href = path;
-      },
-    })();
   };
 
   const details: Record<string, string> = {
@@ -160,11 +138,21 @@ export function TaskErrorModal({
           className={`flex shrink-0 items-center justify-end gap-2 border-t p-4 ${config.borderColor} dark:border-opacity-50`}
         >
           {config.secondaryAction && (
-            <Button variant="secondary" onClick={handleSecondaryAction}>
+            <Button
+              variant="secondary"
+              onClick={(): void => {
+                handleAction(config.secondaryAction);
+              }}
+            >
               {config.secondaryAction.label}
             </Button>
           )}
-          <Button variant={config.primaryAction?.variant ?? 'secondary'} onClick={handlePrimaryAction}>
+          <Button
+            variant={config.primaryAction?.variant ?? 'secondary'}
+            onClick={(): void => {
+              handleAction(config.primaryAction);
+            }}
+          >
             {config.primaryAction?.label ?? 'Close'}
           </Button>
         </div>

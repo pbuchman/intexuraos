@@ -773,23 +773,6 @@ export class FakeResearchExportSettings {
     return ok(setting);
   }
 
-  async saveResearchPageId(
-    userId: string,
-    researchPageId: string
-  ): Promise<Result<ResearchExportSettings, ResearchExportSettingsError>> {
-    const now = new Date().toISOString();
-    const existing = this.settings.get(userId);
-    const settings: ResearchExportSettings = {
-      researchPageId,
-      researchPageTitle: existing?.researchPageTitle ?? '',
-      researchPageUrl: existing?.researchPageUrl ?? '',
-      createdAt: existing?.createdAt ?? now,
-      updatedAt: now,
-    };
-    this.settings.set(userId, settings);
-    return ok(settings);
-  }
-
   async saveResearchSettings(
     userId: string,
     researchPageId: string,

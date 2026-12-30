@@ -1,3 +1,4 @@
+import { sameTaskBinding } from '@intexuraos/code-task-domain/task-access';
 import { Mutex } from 'async-mutex';
 import { type Result, type Logger } from '@intexuraos/common-core';
 import type { OrchestratorConfig } from '../types/config.js';
@@ -13,6 +14,7 @@ import type { GitHubTokenService } from '../github/token-service.js';
 import type { IsolationProvider } from './isolation/types.js';
 import type { TokenRefresher } from './isolation/token-refresher.js';
 import type { ApiKeyValidator } from './api-key-validator.js';
+import type { WorkerTypePolicy } from './worker-type-policy.js';
 import type { WorkerAuthRegistry } from './worker-auth/index.js';
 import { ActivityTimeoutManager } from './activity-timeout-manager.js';
 import {
@@ -28,10 +30,6 @@ import type {
 } from './agent-compliance-validator.js';
 import {
   missingFieldsPrompt as missingFieldsPromptObj,
-  buildResumePreamble as buildResumePreambleFn,
-  buildActiveGoalSection as buildActiveGoalSectionFn,
-  parseRebaseResultOutput as parseRebaseResultOutputFn,
-  parseContinuationPrOutput as parseContinuationPrOutputFn,
   getTaskEventUrl as getTaskEventUrlFn,
   hasFatalExitCodeField as hasFatalExitCodeFieldFn,
 } from './task-dispatcher/prompts.js';
@@ -76,6 +74,7 @@ export interface DispatchError {
     | 'at_capacity'
     | 'docker_unavailable'
     | 'auth_unavailable'
+    | 'worker_type_disabled'
     | 'invalid_request'
     | 'invalid_status'
     | 'service_error';
@@ -94,6 +93,7 @@ export interface IsolationConfig {
   tokenRefresher: TokenRefresher;
   apiKeyValidator: ApiKeyValidator;
   workerAuthRegistry: WorkerAuthRegistry;
+  workerTypePolicy?: Pick<WorkerTypePolicy, 'isEnabled' | 'withStart'>;
   getSecrets: () => {
     ANTHROPIC_API_KEY: string;
     LINEAR_API_KEY: string;
@@ -157,7 +157,6 @@ export class TaskDispatcher {
    *  monitor skips these to avoid running verification on the stale transcript
    *  of the killed session. */
   private readonly inactivityRestartInProgress = new Set<string>();
-  private readonly pendingMessages = new Map<string, string[]>();
   private readonly lastOutputAt = new Map<string, number>();
   /**
    * INT-1551 §E.7: in-flight fire-and-forget handler promises. The shutdown
@@ -273,7 +272,6 @@ export class TaskDispatcher {
         attemptCompletionSignals: this.attemptCompletionSignals,
         completionInProgress: this.completionInProgress,
         inactivityRestartInProgress: this.inactivityRestartInProgress,
-        pendingMessages: this.pendingMessages,
         lastOutputAt: this.lastOutputAt,
         inFlightHandlers: this.inFlightHandlers,
         capacityMutex: this.capacityMutex,
@@ -289,7 +287,8 @@ export class TaskDispatcher {
         flushTaskLogs: (taskId) => this.flushTaskLogs(taskId),
         handleTaskCompletion: (task) => this.completionPipeline.handleTaskCompletion(task),
         checkForResult: (task) => this.checkForResult(task),
-        saveTask: (task) => this.saveTask(task),
+        saveTask: (task, deliveredFollowupCount, beforePersist) =>
+          this.saveTask(task, deliveredFollowupCount, beforePersist),
         getTask: (taskId) => this.getTask(taskId),
         startWorkerAttempt: (task, params) => this.taskRunner.startWorkerAttempt(task, params),
         finalizeTask: (task, statusParam, payload, keepLogForwarderOpen) =>
@@ -456,8 +455,28 @@ export class TaskDispatcher {
       .map((key) => key.replace('-monitor', ''));
   }
 
-  private async saveTask(task: Task): Promise<void> {
-    await this.statePersistence.modify((state) => {
+  private async saveTask(
+    task: Task,
+    deliveredFollowupCount = 0,
+    beforePersist?: () => Promise<void>
+  ): Promise<void> {
+    await this.statePersistence.modify(async (state) => {
+      const bound = state.tasks[task.taskId]?.accessBinding;
+      if (bound !== undefined && !sameTaskBinding(bound, task.accessBinding)) {
+        throw new Error('Cannot replace a persisted task owner or worker');
+      }
+      // Follow-ups can be admitted while a runner holds an older task snapshot.
+      // Only a successfully started attempt removes the prefix it received.
+      const queuedFollowups =
+        task.status === 'cancelled'
+          ? []
+          : (state.tasks[task.taskId]?.queuedFollowups ?? []).slice(deliveredFollowupCount);
+      if (queuedFollowups.length > 0) {
+        task.queuedFollowups = queuedFollowups;
+      } else {
+        delete task.queuedFollowups;
+      }
+      await beforePersist?.();
       state.tasks[task.taskId] = task;
     });
   }
@@ -499,11 +518,6 @@ export class TaskDispatcher {
   /** @internal Test-spy delegator. */
   async flushTaskLogs(taskId: string): Promise<void> {
     await flushTaskLogsFn(this.logForwarder, this.logger, taskId);
-  }
-
-  /** @internal Test-spy delegator. */
-  buildResumePreamble(task?: Task): string {
-    return buildResumePreambleFn(task);
   }
 
   /** @internal Test-spy delegator. */
@@ -560,54 +574,11 @@ export class TaskDispatcher {
   /**
    * @internal
    * Preserved on the class so existing unit tests that spy via
-   * `internal.buildActiveGoalSection(...)` continue to work after the
-   * implementation moved to `task-dispatcher/prompts.ts` and the only
-   * production caller (`startWorkerAttempt`) moved to `TaskRunner`.
-   */
-  buildActiveGoalSection(task: Task | undefined, prompt: string): string {
-    return buildActiveGoalSectionFn(task, prompt);
-  }
-
-  /**
-   * @internal
-   * Preserved on the class so existing unit tests that spy via
    * `dispatcher.handleRuntimeEvents(...)` continue to work after the
    * implementation moved to `TaskRunner`.
    */
   async handleRuntimeEvents(task: Task, events: RuntimeEvent[]): Promise<void> {
     await this.taskRunner.handleRuntimeEvents(task, events);
-  }
-
-  /**
-   * @internal
-   * Preserved on the class so existing unit tests that spy via
-   * `getInternal().parseRebaseResultOutput(...)` continue to work after the
-   * implementation moved to `task-dispatcher/prompts.ts`.
-   */
-  parseRebaseResultOutput(output: string, taskId: string): TaskResult['rebaseResult'] | undefined {
-    return parseRebaseResultOutputFn(output, taskId, this.logger);
-  }
-
-  /**
-   * @internal
-   * Preserved on the class so existing unit tests that spy via
-   * `internal.parseContinuationPrOutput(...)` continue to work after the
-   * implementation moved to `task-dispatcher/prompts.ts`.
-   */
-  parseContinuationPrOutput(
-    taskId: string,
-    prOutput: string
-  ):
-    | {
-        url?: string;
-        number?: number;
-        headRefName?: string;
-        title?: string;
-        state?: string;
-        mergedAt?: string | null;
-      }
-    | undefined {
-    return parseContinuationPrOutputFn(taskId, prOutput, this.logger);
   }
 
   async prepareComplianceValidationInput(

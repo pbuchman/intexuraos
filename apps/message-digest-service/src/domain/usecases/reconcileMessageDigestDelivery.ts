@@ -1,3 +1,4 @@
+import { normalizeTimestamp } from '../normalizeTimestamp.js';
 import type { MessageDigestRun } from '../models/messageDigestRun.js';
 import { failedConfirmationDeadline } from '../messageDigestReceiptObservation.js';
 import type {
@@ -249,9 +250,4 @@ function normalizeInput(
     return null;
   }
   return { userId, definitionId, runId };
-}
-
-function normalizeTimestamp(value: string): string | null {
-  const timestamp = Date.parse(value);
-  return Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : null;
 }

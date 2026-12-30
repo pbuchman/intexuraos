@@ -1,5 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { exec, type ChildProcess } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { WorkerTypePolicy } from '../services/worker-type-policy.js';
 import {
   TaskDispatcher,
   type IsolationConfig,
@@ -7,18 +11,19 @@ import {
   hasFatalExitCodeField,
 } from '../services/task-dispatcher.js';
 import type { OrchestratorConfig } from '../types/config.js';
-import type { StatePersistence } from '../services/state-persistence.js';
+import { StatePersistence } from '../services/state-persistence.js';
 import type { WorktreeManager } from '../services/worktree-manager.js';
 import type { LogForwarder } from '../services/log-forwarder.js';
 import type { WebhookClient } from '../services/webhook-client.js';
 import type { StatusUpdateClient } from '../services/status-update-client.js';
 import type { GitHubTokenService } from '../github/token-service.js';
 import type { Logger } from '@intexuraos/common-core';
+import { CODE_TASK_WORKER_TYPES } from '@intexuraos/code-task-domain';
 import { SKIP_SENTRY_KEY } from '@intexuraos/infra-sentry';
 import type { CreateTaskRequest } from '../types/api.js';
 import type { Task, TaskResult } from '../types/task.js';
 import type { OrchestratorState } from '../types/state.js';
-import type { IsolationProvider, WorkerHandle } from '../services/isolation/types.js';
+import { WORKER_TYPES, type IsolationProvider, type WorkerHandle } from '../services/isolation/types.js';
 import type { TokenRefresher } from '../services/isolation/token-refresher.js';
 import type { ApiKeyValidator } from '../services/api-key-validator.js';
 import type { WorkerAuthRegistry } from '../services/worker-auth/index.js';
@@ -848,6 +853,7 @@ describe('TaskDispatcher', () => {
     it('should return task when exists', async () => {
       const request: CreateTaskRequest = {
         taskId: 'test-task',
+        accessBinding: { ownerId: 'owner-a', worker: 'home', audience: 'https://worker.example' },
         workerType: 'auto',
         prompt: 'Test',
         webhookUrl: 'https://example.com/webhook',
@@ -863,6 +869,22 @@ describe('TaskDispatcher', () => {
       expect(task).not.toBeNull();
       expect(task?.taskId).toBe('test-task');
       expect(task?.status).toBe('running');
+      expect(task?.accessBinding).toEqual(request.accessBinding);
+      if (task === null) throw new Error('Expected a persisted task');
+      const writer = dispatcher as unknown as { saveTask: (updated: Task) => Promise<void> };
+      const { accessBinding: _binding, ...unbound } = task;
+      await expect(writer.saveTask(unbound)).rejects.toThrow('Cannot replace');
+      await expect(
+        writer.saveTask({
+          ...task,
+          accessBinding: {
+            ownerId: 'different',
+            worker: 'home',
+            audience: 'https://worker.example',
+          },
+        })
+      ).rejects.toThrow('Cannot replace');
+      expect((await dispatcher.getTask(task.taskId))?.accessBinding).toEqual(request.accessBinding);
     });
 
     it('should return null when task does not exist', async () => {
@@ -1838,34 +1860,6 @@ describe('TaskDispatcher', () => {
       vi.useRealTimers();
     });
 
-    it('returns undefined and warns when continuation PR output is not valid JSON', async () => {
-      const internal = dispatcher as unknown as {
-        parseContinuationPrOutput: (
-          taskId: string,
-          prOutput: string
-        ) =>
-          | {
-              url?: string;
-              number?: number;
-              headRefName?: string;
-              title?: string;
-              state?: string;
-              mergedAt?: string | null;
-            }
-          | undefined;
-      };
-      const result = internal.parseContinuationPrOutput('continuation-json-error-test', 'not-json');
-
-      expect(result).toBeUndefined();
-      expect(mockLogger.warn).toHaveBeenCalledWith(
-        expect.objectContaining({
-          taskId: 'continuation-json-error-test',
-          prOutput: 'not-json',
-        }),
-        'Failed to parse continuation PR output'
-      );
-    });
-
     it('should not kill task if status changed between warning and kill timeout', async () => {
       vi.useFakeTimers();
 
@@ -1919,62 +1913,6 @@ describe('TaskDispatcher', () => {
       );
 
       vi.useRealTimers();
-    });
-  });
-
-  describe('parseRebaseResultOutput', () => {
-    type ParseRebaseResultOutput = (
-      output: string,
-      taskId: string
-    ) => TaskResult['rebaseResult'] | undefined;
-    const getInternal = (): { parseRebaseResultOutput: ParseRebaseResultOutput } =>
-      dispatcher as unknown as { parseRebaseResultOutput: ParseRebaseResultOutput };
-
-    it('returns parsed rebase result for valid JSON with attempted: true, success: true', () => {
-      const output = JSON.stringify({ attempted: true, success: true });
-      const result = getInternal().parseRebaseResultOutput(output, 'task-1');
-      expect(result).toEqual({ attempted: true, success: true, conflictFiles: [] });
-    });
-
-    it('returns parsed rebase result for valid JSON with attempted: false', () => {
-      const output = JSON.stringify({ attempted: false });
-      const result = getInternal().parseRebaseResultOutput(output, 'task-not-required');
-      expect(result).toEqual({ attempted: false, reason: 'not_required' });
-    });
-
-    it('returns parsed rebase result with conflictFiles for valid JSON with attempted: true, success: false, conflictFiles', () => {
-      const output = JSON.stringify({
-        attempted: true,
-        success: false,
-        conflictFiles: ['file-a.ts', 'file-b.ts'],
-      });
-      const result = getInternal().parseRebaseResultOutput(output, 'task-2');
-      expect(result).toEqual({
-        attempted: true,
-        success: false,
-        conflictFiles: ['file-a.ts', 'file-b.ts'],
-      });
-    });
-
-    it('returns undefined for valid JSON without attempted field', () => {
-      const output = JSON.stringify({ success: true });
-      const result = getInternal().parseRebaseResultOutput(output, 'task-3');
-      expect(result).toBeUndefined();
-    });
-
-    it('returns undefined and calls logger.warn for invalid JSON', () => {
-      const result = getInternal().parseRebaseResultOutput('{ invalid json', 'task-4');
-      expect(result).toBeUndefined();
-      expect(mockLogger.warn).toHaveBeenCalledWith(
-        expect.objectContaining({ taskId: 'task-4' }),
-        'Failed to parse rebase result'
-      );
-    });
-
-    it('returns undefined for valid JSON where success is not a boolean', () => {
-      const output = JSON.stringify({ attempted: true, success: 'yes' });
-      const result = getInternal().parseRebaseResultOutput(output, 'task-5');
-      expect(result).toBeUndefined();
     });
   });
 
@@ -2530,10 +2468,9 @@ describe('TaskDispatcher', () => {
 
       const internalState = agentDispatcher as unknown as {
         taskExitCodes: Map<string, number>;
-        pendingMessages: Map<string, string[]>;
       };
       internalState.taskExitCodes.set('exit-code-pending-test', 1);
-      internalState.pendingMessages.set('exit-code-pending-test', ['queued message']);
+      expect((await agentDispatcher.sendMessage(request.taskId, 'queued message')).ok).toBe(true);
 
       const createWorkerCallsBefore = vi.mocked(mockIsolationProvider.createWorker).mock.calls
         .length;
@@ -3142,18 +3079,7 @@ describe('TaskDispatcher', () => {
       expect(failedPayload?.error?.message).toContain('Execution agent reported task failed');
     });
 
-    it('[INT-1461] tier=optional worker with only telemetry missing → completed with telemetryAccepted=true', async () => {
-      // glm is declared telemetryExpectation='optional' in WORKER_TYPES. When the verifier
-      // reports passed=false ONLY because the memory-acknowledgment block is missing AND
-      // agentData is populated (i.e. the primary deliverable is valid), the dispatcher must
-      // finalize the task as completed (not retry, not fail) with telemetryAccepted=true.
-      //
-      // Scope note: this test exercises the dispatcher's tier=optional acceptance policy
-      // given an already-well-formed verdict. The regression that agentData actually flows
-      // through the completion-verifier's memory-failure return sites is guarded by the
-      // unit tests in completion-verifier.test.ts ("emits memory_acknowledgment into
-      // telemetryMissingFields" and "populates agentData on detectEmptyMemoryFields
-      // failure").
+    it('records all missing telemetry and warns without reporting to Sentry', async () => {
       vi.mocked(singleAttemptCompletionControl.verifier.verify).mockResolvedValueOnce({
         passed: false,
         missingFields: [],
@@ -3178,9 +3104,9 @@ describe('TaskDispatcher', () => {
         },
       });
       const request: CreateTaskRequest = {
-        taskId: 'glm-tier-optional-accept',
+        taskId: 'review-missing-telemetry',
         workerType: 'openrouter-free',
-        prompt: 'Weak-worker review task',
+        prompt: 'Review task',
         webhookUrl: 'https://example.com/webhook',
         webhookSecret: 'secret',
         linearIssueLabels: ['pr-comment'],
@@ -3194,7 +3120,7 @@ describe('TaskDispatcher', () => {
       vi.mocked(mockIsolationProvider.isWorkerRunning).mockResolvedValue(false);
       await vi.advanceTimersByTimeAsync(30 * 1000);
 
-      const task = await agentDispatcher.getTask('glm-tier-optional-accept');
+      const task = await agentDispatcher.getTask('review-missing-telemetry');
       expect(task?.status).toBe('completed');
       expect(task?.verificationHistory?.at(-1)?.telemetryAccepted).toBe(true);
       expect(task?.verificationHistory?.at(-1)?.telemetryMissingFields).toEqual([
@@ -3211,64 +3137,69 @@ describe('TaskDispatcher', () => {
       const telemetryWarning = vi.mocked(mockLogger.warn).mock.calls.find(([context, message]) => {
         const logContext = context as { taskId?: string } | undefined;
         return (
-          message === 'Accepting task despite missing telemetry (optional tier)' &&
-          logContext?.taskId === 'glm-tier-optional-accept'
+          message === 'Accepting task despite missing telemetry' &&
+          logContext?.taskId === 'review-missing-telemetry'
         );
       });
       expect(telemetryWarning?.[0]).toMatchObject({
-        taskId: 'glm-tier-optional-accept',
+        taskId: 'review-missing-telemetry',
         [SKIP_SENTRY_KEY]: true,
       });
     });
 
-    it('[INT-1461/INT-1470] tier=required worker with only telemetry missing → accepts with telemetryAccepted=true (was: retry 3x then fail)', async () => {
-      // auto is telemetryExpectation='required'. Same telemetry-only failure must retry, not accept.
-      vi.mocked(singleAttemptCompletionControl.verifier.verify).mockResolvedValueOnce({
-        passed: false,
-        missingFields: [],
-        telemetryMissingFields: ['memory_acknowledgment'],
-        verifierFailure: false,
-        trace: dummyTrace,
-        agentData: {
+    it.each(CODE_TASK_WORKER_TYPES)(
+      'accepts a complete review with missing memory telemetry for %s',
+      async (workerType) => {
+        if (WORKER_TYPES[workerType].runtime === 'codex') {
+          vi.mocked(mockIsolationProvider.getWorkerLogs).mockResolvedValueOnce(
+            '[codex] Session started: thread=review\n[codex] Turn started\n'
+          );
+        }
+        vi.mocked(singleAttemptCompletionControl.verifier.verify).mockResolvedValueOnce({
+          passed: false,
+          missingFields: [],
+          telemetryMissingFields: ['memory_acknowledgment'],
+          verifierFailure: false,
+          trace: dummyTrace,
+          agentData: {
+            agentType: 'review',
+            gh_pr_url: 'https://github.com/org/repo/pull/99',
+            review_id: '321',
+            review_comments_posted: '5',
+            review_types: 'code_quality',
+            memory_ids_used: 'mem_x',
+            memory_ids_rejected: '',
+            memory_usage_summary: 'Used it.',
+            requirements_tracker_updated: '',
+            gh_actions_status: '',
+            needs_remediation: '0',
+            review_body: 'Looks good',
+            review_inline_comments: '',
+            summary: 'Review complete.',
+          },
+        });
+        const request: CreateTaskRequest = {
+          taskId: `review-${workerType}`,
+          workerType,
+          prompt: 'Review task',
+          webhookUrl: 'https://example.com/webhook',
+          webhookSecret: 'secret',
+          linearIssueLabels: ['pr-comment'],
+          hasChildren: false,
           agentType: 'review',
-          gh_pr_url: 'https://github.com/org/repo/pull/99',
-          review_id: '321',
-          review_comments_posted: '5',
-          review_types: 'code_quality',
-          memory_ids_used: 'mem_x',
-          memory_ids_rejected: '',
-          memory_usage_summary: 'Used it.',
-          requirements_tracker_updated: '',
-          gh_actions_status: '',
-          needs_remediation: '0',
-          review_body: 'Looks good',
-          review_inline_comments: '',
-          summary: 'Review complete.',
-        },
-      });
-      const request: CreateTaskRequest = {
-        taskId: 'auto-tier-required-retry',
-        workerType: 'auto',
-        prompt: 'Strong-worker review task',
-        webhookUrl: 'https://example.com/webhook',
-        webhookSecret: 'secret',
-        linearIssueLabels: ['pr-comment'],
-        hasChildren: false,
-        agentType: 'review',
-      };
+        };
 
-      await agentDispatcher.submitTask(request);
-      await vi.advanceTimersByTimeAsync(0);
+        await agentDispatcher.submitTask(request);
+        await vi.advanceTimersByTimeAsync(0);
 
-      vi.mocked(mockIsolationProvider.isWorkerRunning).mockResolvedValue(false);
-      await vi.advanceTimersByTimeAsync(30 * 1000);
+        vi.mocked(mockIsolationProvider.isWorkerRunning).mockResolvedValue(false);
+        await vi.advanceTimersByTimeAsync(30 * 1000);
 
-      const task = await agentDispatcher.getTask('auto-tier-required-retry');
-      // [INT-1470] Policy flip: tier=required + telemetry-only miss now accepts
-      // with telemetryAccepted=true (previously retried 3x then failed).
-      expect(task?.status).toBe('completed');
-      expect(task?.verificationHistory?.at(-1)?.telemetryAccepted).toBe(true);
-    });
+        const task = await agentDispatcher.getTask(`review-${workerType}`);
+        expect(task?.status).toBe('completed');
+        expect(task?.verificationHistory?.at(-1)?.telemetryAccepted).toBe(true);
+      }
+    );
 
     it('buildResultFromVerification returns base result when agentData is undefined', () => {
       const internal = agentDispatcher as unknown as {
@@ -5755,7 +5686,7 @@ describe('TaskDispatcher', () => {
       });
     });
 
-    it('should skip shared auth preflight for GLM tasks', async () => {
+    it('uses the OpenRouter key without consulting OAuth for OpenRouter Free', async () => {
       const request: CreateTaskRequest = {
         taskId: 'glm-skip-validation',
         workerType: 'openrouter-free',
@@ -5773,6 +5704,241 @@ describe('TaskDispatcher', () => {
       expect(dispatcher.getRunningCount()).toBe(1);
       expect(mockWorkerAuthRegistry.getState).not.toHaveBeenCalled();
     });
+
+    it('rejects an OpenRouter task with a missing provider key during preflight', async () => {
+      const routerDispatcher = new TaskDispatcher(
+        mockConfig, statePersistence, mockWorktreeManager, mockLogForwarder, mockWebhookClient,
+        mockStatusUpdateClient, mockGitHubTokenService, mockLogger,
+        {
+          ...mockIsolationConfig,
+          getSecrets: (): ReturnType<IsolationConfig['getSecrets']> => ({
+            ...mockIsolationConfig.getSecrets(),
+            OPENROUTER_API_KEY: ' ',
+          }),
+        },
+        singleAttemptCompletionControl
+      );
+      const result = await routerDispatcher.submitTask({
+        taskId: 'missing-router-key', workerType: 'openrouter-free', prompt: 'probe',
+        webhookUrl: 'https://example.com/webhook', webhookSecret: 'secret', linearIssueLabels: [], hasChildren: false,
+      });
+      expect(result).toMatchObject({ ok: false, error: { type: 'auth_unavailable', message: expect.stringContaining('OPENROUTER_API_KEY') } });
+      expect(mockWorkerAuthRegistry.getState).not.toHaveBeenCalled();
+      expect(mockIsolationProvider.createWorker).not.toHaveBeenCalled();
+    });
+
+    it('accepts authenticated Codex after a Codex-only restart and lets an admitted attempt continue', async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'intex-codex-dispatch-'));
+      try {
+        const path = join(dir, 'worker-types.json');
+        await (await WorkerTypePolicy.load(path)).apply(['codex'], 0);
+        const workerTypePolicy = await WorkerTypePolicy.load(path);
+        const local = new TaskDispatcher(
+          mockConfig, statePersistence, mockWorktreeManager, mockLogForwarder, mockWebhookClient,
+          mockStatusUpdateClient, mockGitHubTokenService, mockLogger,
+          { ...mockIsolationConfig, workerTypePolicy }, singleAttemptCompletionControl
+        );
+        const request: CreateTaskRequest = {
+          taskId: 'codex-only-admission', workerType: 'codex', prompt: 'probe',
+          webhookUrl: 'https://example.com/webhook', webhookSecret: 'secret', linearIssueLabels: [], hasChildren: false,
+        };
+        expect(await local.submitTask({ ...request, workerType: 'auto' })).toMatchObject({
+          ok: false, error: { type: 'worker_type_disabled', message: expect.stringContaining('auto') },
+        });
+        expect(mockWorkerAuthRegistry.getState).not.toHaveBeenCalled();
+        expect(mockIsolationProvider.createWorker).not.toHaveBeenCalled();
+        expect((await local.submitTask(request)).ok).toBe(true);
+        await Promise.all(local.getInFlightPromises());
+        expect(mockWorkerAuthRegistry.getState).toHaveBeenCalledWith('codex');
+        expect(mockIsolationProvider.createWorker).toHaveBeenCalledOnce();
+        await workerTypePolicy.apply([], 1);
+        expect(await local.sendMessage(request.taskId, 'Start a follow-up attempt')).toMatchObject({
+          ok: false, error: { type: 'worker_type_disabled', message: expect.stringContaining('codex') },
+        });
+        expect(mockIsolationProvider.createWorker).toHaveBeenCalledOnce();
+        expect(local.getRunningCount()).toBe(1);
+        expect(mockIsolationProvider.destroyWorker).not.toHaveBeenCalled();
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it.each([
+      { agentType: 'ask_agent', resumed: false },
+      { agentType: 'planning', resumed: false },
+      { agentType: 'planning', resumed: true },
+    ] as const)(
+      'retains accepted follow-ups after policy blocks completion delivery ($agentType, resumed=$resumed)',
+      async ({ agentType, resumed }) => {
+        const dir = await mkdtemp(join(tmpdir(), 'intex-followup-policy-'));
+        vi.useFakeTimers();
+        try {
+          const path = join(dir, 'worker-types.json');
+          const workerTypePolicy = await WorkerTypePolicy.load(path);
+          const preserveWorker = vi.fn(async (): Promise<boolean> => {
+            if (resumed) throw new Error('fixture preservation I/O failure');
+            return true;
+          });
+          const provider =
+            agentType === 'planning'
+              ? { ...mockIsolationProvider, preserveWorker }
+              : mockIsolationProvider;
+          const makeDispatcher = (policy: WorkerTypePolicy): TaskDispatcher =>
+            new TaskDispatcher(
+              mockConfig,
+              statePersistence,
+              mockWorktreeManager,
+              mockLogForwarder,
+              mockWebhookClient,
+              mockStatusUpdateClient,
+              mockGitHubTokenService,
+              mockLogger,
+              { ...mockIsolationConfig, workerTypePolicy: policy, provider },
+              singleAttemptCompletionControl
+            );
+          const local = makeDispatcher(workerTypePolicy);
+          const taggedLog = vi.spyOn(local, 'appendTaggedTaskLog');
+          const request: CreateTaskRequest = {
+            taskId: 'blocked-queued-followups',
+            workerType: 'auto',
+            prompt: 'Initial task',
+            webhookUrl: 'https://example.com/webhook',
+            webhookSecret: 'secret',
+            linearIssueLabels: [],
+            hasChildren: false,
+            agentType,
+          };
+          vi.mocked(mockIsolationProvider.isWorkerRunning).mockResolvedValue(true);
+          vi.mocked(mockIsolationProvider.getWorkerLogs).mockResolvedValue(
+            planningFinalAssistantLog('planned')
+          );
+          expect((await local.submitTask(request)).ok).toBe(true);
+          await vi.advanceTimersByTimeAsync(0);
+          const current = await statePersistence.load();
+          const task = current.tasks[request.taskId];
+          if (task === undefined) throw new Error('Task not found');
+          task.runtimeSessionId = 'aaaaaaaa-0000-4000-a000-000000000000';
+          if (resumed) task.resumedAfterSuccess = true;
+          await statePersistence.save(current);
+          expect(await local.sendMessage(request.taskId, 'First accepted follow-up')).toMatchObject(
+            {
+              ok: true,
+              value: { action: 'queued' },
+            }
+          );
+          expect(
+            await local.sendMessage(request.taskId, 'Second accepted follow-up')
+          ).toMatchObject({
+            ok: true,
+            value: { action: 'queued' },
+          });
+          await workerTypePolicy.apply([], 0);
+          vi.mocked(mockIsolationProvider.isWorkerRunning).mockResolvedValue(false);
+          await vi.advanceTimersByTimeAsync(30_000);
+
+          expect(await local.getTask(request.taskId)).toMatchObject({
+            status: 'completed',
+            runtimeSessionId: 'aaaaaaaa-0000-4000-a000-000000000000',
+            queuedFollowups: ['First accepted follow-up', 'Second accepted follow-up'],
+          });
+          expect(mockIsolationProvider.createWorker).toHaveBeenCalledOnce();
+          expect(mockIsolationProvider.cleanupTaskSession).not.toHaveBeenCalled();
+          if (agentType === 'planning') expect(preserveWorker).toHaveBeenCalledOnce();
+          expect(taggedLog).toHaveBeenCalledWith(
+            request.taskId,
+            'error',
+            expect.stringContaining("worker_type_disabled: Re-enable 'auto' on this host and send the next message")
+          );
+
+          await workerTypePolicy.apply(['auto'], 1);
+          const restarted = makeDispatcher(await WorkerTypePolicy.load(path));
+          expect(
+            await restarted.sendMessage(request.taskId, 'Resume with these instructions')
+          ).toMatchObject({
+            ok: true,
+            value: { action: 'resumed' },
+          });
+          await vi.advanceTimersByTimeAsync(0);
+          expect(mockIsolationProvider.createWorker).toHaveBeenCalledTimes(2);
+          const delivery = vi.mocked(mockIsolationProvider.createWorker).mock.calls.at(-1)?.[0];
+          expect(delivery?.prompt).toContain(
+            'First accepted follow-up\n\nSecond accepted follow-up\n\nResume with these instructions'
+          );
+          expect((await restarted.getTask(request.taskId))?.queuedFollowups).toBeUndefined();
+        } finally {
+          vi.useRealTimers();
+          await rm(dir, { recursive: true, force: true });
+        }
+      }
+    );
+
+    it.each(['ask_agent', 'planning'] as const)(
+      'acknowledges only the delivered queue prefix when another message arrives during %s follow-up startup',
+      async (agentType) => {
+        vi.useFakeTimers();
+        try {
+          const taskId = 'followup-arrives-during-start';
+          const request: CreateTaskRequest = {
+            taskId,
+            agentType,
+            workerType: 'auto',
+            prompt: 'Initial task',
+            webhookUrl: 'https://example.com/webhook',
+            webhookSecret: 'secret',
+            linearIssueLabels: [],
+            hasChildren: false,
+          };
+          vi.mocked(mockIsolationProvider.getWorkerLogs).mockResolvedValue(
+            planningFinalAssistantLog('planned')
+          );
+          vi.mocked(mockIsolationProvider.isWorkerRunning).mockResolvedValue(true);
+          expect((await dispatcher.submitTask(request)).ok).toBe(true);
+          await vi.advanceTimersByTimeAsync(0);
+          const state = await statePersistence.load();
+          const task = state.tasks[taskId];
+          if (task === undefined) throw new Error('Task not found');
+          task.runtimeSessionId = 'aaaaaaaa-0000-4000-a000-000000000000';
+          await statePersistence.save(state);
+          expect((await dispatcher.sendMessage(taskId, 'First message')).ok).toBe(true);
+
+          const worker = createDeferred<WorkerHandle>();
+          vi.mocked(mockIsolationProvider.createWorker).mockReturnValueOnce(worker.promise);
+          vi.mocked(mockIsolationProvider.isWorkerRunning).mockResolvedValue(false);
+          await vi.advanceTimersByTimeAsync(30_000);
+          expect(mockIsolationProvider.createWorker).toHaveBeenNthCalledWith(
+            2,
+            expect.objectContaining({ prompt: 'First message', continueSession: true })
+          );
+          expect((await dispatcher.sendMessage(taskId, 'Arrived during startup')).ok).toBe(true);
+          worker.resolve({
+            taskId,
+            containerId: 'retained-container',
+            status: 'running',
+            startedAt: new Date(),
+          });
+          await vi.advanceTimersByTimeAsync(0);
+          expect(await dispatcher.getTask(taskId)).toMatchObject({
+            status: 'running',
+            queuedFollowups: ['Arrived during startup'],
+          });
+
+          vi.mocked(mockIsolationProvider.createWorker).mockRejectedValueOnce(
+            new Error('Docker unavailable')
+          );
+          await vi.advanceTimersByTimeAsync(30_000);
+          expect(await dispatcher.getTask(taskId)).toMatchObject({
+            status: 'completed',
+            queuedFollowups: ['Arrived during startup'],
+          });
+          expect(mockLogForwarder.appendChunk).toHaveBeenCalledWith(
+            taskId,
+            expect.stringContaining('Unable to start a follow-up attempt')
+          );
+        } finally {
+          vi.useRealTimers();
+        }
+      }
+    );
 
     it('should allow Codex tasks when Codex auth is active', async () => {
       const request: CreateTaskRequest = {
@@ -6258,15 +6424,8 @@ describe('TaskDispatcher', () => {
       transcriptTooLong: false,
     };
 
-    it('prepareComplianceValidationInput returns correct input shape', async () => {
-      const mockValidator: AgentComplianceValidator = {
-        validate: vi.fn().mockResolvedValue(mockComplianceResult),
-      };
-
-      mockExtractPrNumber.mockReturnValue(123);
-      mockReadSessionTranscript.mockResolvedValue([mockTranscriptEntry]);
-
-      const complianceDispatcher = new TaskDispatcher(
+    function createComplianceDispatcher(mockValidator: AgentComplianceValidator): TaskDispatcher {
+      return new TaskDispatcher(
         mockConfig,
         statePersistence,
         mockWorktreeManager,
@@ -6280,6 +6439,59 @@ describe('TaskDispatcher', () => {
         undefined,
         mockValidator
       );
+    }
+
+    it.each([
+      { telemetry: 'incomplete', missing: ['memory_acknowledgment'], validations: 0 },
+      { telemetry: 'complete', missing: [], validations: 1 },
+    ])(
+      'runs $validations compliance checks for execution with $telemetry telemetry',
+      async ({ missing, validations }) => {
+        vi.useFakeTimers();
+        try {
+          const validate = vi.fn().mockResolvedValue(mockComplianceResult);
+          const complianceDispatcher = createComplianceDispatcher({ validate });
+          mockExtractPrNumber.mockReturnValue(123);
+          mockReadSessionTranscript.mockResolvedValue([mockTranscriptEntry]);
+          singleAttemptCompletionControl.verifier.verify.mockResolvedValueOnce({
+            ...executionVerification,
+            telemetryMissing: missing,
+          });
+          vi.mocked(mockIsolationProvider.getWorkerLogs).mockResolvedValueOnce(
+            executionFinalAssistantLog()
+          );
+          await complianceDispatcher.submitTask({
+            taskId: mockTask.taskId,
+            workerType: 'auto',
+            agentType: 'execution',
+            prompt: 'Code task',
+            webhookUrl: mockTask.webhookUrl,
+            webhookSecret: mockTask.webhookSecret,
+            linearIssueLabels: ['code-task'],
+            hasChildren: false,
+          });
+          await vi.advanceTimersByTimeAsync(0);
+          vi.mocked(mockIsolationProvider.isWorkerRunning).mockResolvedValue(false);
+          await vi.advanceTimersByTimeAsync(30_000);
+          await Promise.all(complianceDispatcher.getInFlightPromises());
+
+          expect((await complianceDispatcher.getTask(mockTask.taskId))?.status).toBe('completed');
+          expect(validate).toHaveBeenCalledTimes(validations);
+        } finally {
+          vi.useRealTimers();
+        }
+      }
+    );
+
+    it('prepareComplianceValidationInput returns correct input shape', async () => {
+      const mockValidator: AgentComplianceValidator = {
+        validate: vi.fn().mockResolvedValue(mockComplianceResult),
+      };
+
+      mockExtractPrNumber.mockReturnValue(123);
+      mockReadSessionTranscript.mockResolvedValue([mockTranscriptEntry]);
+
+      const complianceDispatcher = createComplianceDispatcher(mockValidator);
 
       const internal = complianceDispatcher as unknown as {
         prepareComplianceValidationInput: PrepareComplianceValidationInput;
@@ -6783,68 +6995,6 @@ describe('TaskDispatcher', () => {
     });
   });
 
-  describe('buildResumePreamble', () => {
-    it('returns preamble with PR state check instructions', () => {
-      const internal = dispatcher as unknown as {
-        buildResumePreamble: () => string;
-      };
-      const preamble = internal.buildResumePreamble();
-
-      expect(preamble).toContain('[RESUME PRE-FLIGHT');
-      expect(preamble).toContain('gh pr view --json state,mergedAt,number');
-      expect(preamble).toContain('MERGED or CLOSED or NO_PR');
-      expect(preamble).toContain('git checkout -b followup/');
-      expect(preamble).toContain('If PR is OPEN:');
-      expect(preamble).toContain('unaddressed PR comments');
-      expect(preamble).toContain('---');
-      expect(preamble.endsWith('\n')).toBe(true);
-    });
-
-    it('uses the inherited PR number and branch in continuation mode', () => {
-      const internal = dispatcher as unknown as {
-        buildResumePreamble: (task?: Task) => string;
-      };
-      const preamble = internal.buildResumePreamble({
-        continuationPrNumber: 1139,
-        continuationPrBranch: 'task_existing_pr_branch',
-      } as unknown as Task);
-
-      expect(preamble).toContain('gh pr view 1139 --json state,mergedAt,number');
-      expect(preamble).toContain('git push origin HEAD:task_existing_pr_branch');
-      expect(preamble).not.toContain('gh pr view --json state,mergedAt,number');
-    });
-  });
-
-  describe('buildActiveGoalSection', () => {
-    it('strips resume preamble and wraps user message', () => {
-      const internal = dispatcher as unknown as {
-        buildActiveGoalSection: (task: Task | undefined, prompt: string) => string;
-        buildResumePreamble: (task?: Task) => string;
-      };
-      const preamble = internal.buildResumePreamble();
-      const userMessage =
-        '[PR Comment] New comment on PR #849\nFrom: @pbuchman\nThe commenter said:\nFix the bug';
-      const combined = preamble + userMessage;
-
-      const result = internal.buildActiveGoalSection(undefined, combined);
-
-      expect(result).toContain('[ACTIVE GOAL');
-      expect(result).toContain('[PR Comment] New comment on PR #849');
-      expect(result).toContain('Fix the bug');
-      expect(result).not.toContain('[RESUME PRE-FLIGHT');
-    });
-
-    it('handles prompt without preamble', () => {
-      const internal = dispatcher as unknown as {
-        buildActiveGoalSection: (task: Task | undefined, prompt: string) => string;
-      };
-      const result = internal.buildActiveGoalSection(undefined, 'Just a plain message');
-
-      expect(result).toContain('[ACTIVE GOAL');
-      expect(result).toContain('Just a plain message');
-    });
-  });
-
   describe('active goal in systemPrompt (integration)', () => {
     it('includes active goal in system prompt when resuming completed task', async () => {
       const request: CreateTaskRequest = {
@@ -7227,10 +7377,9 @@ describe('TaskDispatcher', () => {
       task.runtimeSessionId = 'aaaaaaaa-0000-4000-a000-000000000000';
       await resumedStatePersistence.save(state);
 
-      const internal = resumedDispatcher as unknown as {
-        pendingMessages: Map<string, string[]>;
-      };
-      internal.pendingMessages.set('resumed-pending-msg-test', ['Follow-up message']);
+      expect((await resumedDispatcher.sendMessage(request.taskId, 'Follow-up message')).ok).toBe(
+        true
+      );
 
       vi.mocked(mockIsolationProvider.isWorkerRunning).mockResolvedValue(false);
       await vi.advanceTimersByTimeAsync(30 * 1000);
@@ -8289,6 +8438,80 @@ describe('TaskDispatcher', () => {
       // to call startWorkerAttempt with continueSession: true.
       runtimeSessionId: 'aaaaaaaa-0000-4000-a000-000000000000',
       ...overrides,
+    });
+
+    function createPolicyDispatcher(isEnabled: () => boolean): TaskDispatcher {
+      return new TaskDispatcher(
+        mockConfig,
+        statePersistence,
+        mockWorktreeManager,
+        mockLogForwarder,
+        mockWebhookClient,
+        mockStatusUpdateClient,
+        mockGitHubTokenService,
+        mockLogger,
+        { ...mockIsolationConfig, workerTypePolicy: { isEnabled, withStart: vi.fn() } },
+        singleAttemptCompletionControl
+      );
+    }
+
+    it('retains the saved session when startup adoption would start a disabled worker type', async () => {
+      const task = createTask();
+      const policyDispatcher = createPolicyDispatcher(() => false);
+
+      const adoption = await policyDispatcher.adoptTask(task);
+
+      expect(adoption).toMatchObject({ ok: false, error: { type: 'worker_type_disabled' } });
+      expect(policyDispatcher.getRunningCount()).toBe(0);
+      expect(mockWorktreeManager.isWorktreeRegistered).not.toHaveBeenCalled();
+      expect(mockIsolationProvider.createWorker).not.toHaveBeenCalled();
+      expect(mockIsolationProvider.cleanupTaskSession).not.toHaveBeenCalled();
+      expect(task.runtimeSessionId).toBe('aaaaaaaa-0000-4000-a000-000000000000');
+    });
+
+    it.each([true, false])(
+      'retains the session when policy changes during adoption worktree inspection (registered=%s)',
+      async (registered) => {
+        const task = createTask();
+        let allowed = true;
+        const inspect = createDeferred<boolean>();
+        vi.mocked(mockWorktreeManager.isWorktreeRegistered).mockReturnValueOnce(inspect.promise);
+        const policyDispatcher = createPolicyDispatcher(() => allowed);
+        const adoption = policyDispatcher.adoptTask(task);
+        await vi.waitFor(() =>
+          expect(mockWorktreeManager.isWorktreeRegistered).toHaveBeenCalledOnce()
+        );
+        allowed = false;
+        inspect.resolve(registered);
+
+        expect(await adoption).toMatchObject({
+          ok: false,
+          error: { type: 'worker_type_disabled' },
+        });
+        expect(policyDispatcher.getRunningCount()).toBe(0);
+        expect(mockWorktreeManager.repairWorktree).not.toHaveBeenCalled();
+        expect(mockIsolationProvider.createWorker).not.toHaveBeenCalled();
+        expect(mockIsolationProvider.cleanupTaskSession).not.toHaveBeenCalled();
+      }
+    );
+
+    it('retains the session if an admitted worktree repair fails after disable', async () => {
+      const task = createTask();
+      let allowed = true;
+      const repair = createDeferred<undefined>();
+      vi.mocked(mockWorktreeManager.isWorktreeRegistered).mockResolvedValueOnce(false);
+      vi.mocked(mockWorktreeManager.repairWorktree).mockReturnValueOnce(repair.promise);
+      const policyDispatcher = createPolicyDispatcher(() => allowed);
+      const adoption = policyDispatcher.adoptTask(task);
+      await vi.waitFor(() => expect(mockWorktreeManager.repairWorktree).toHaveBeenCalledOnce());
+      allowed = false;
+      repair.reject(new Error('worktree repair fixture failed'));
+
+      expect(await adoption).toMatchObject({ ok: false, error: { type: 'worker_type_disabled' } });
+      expect(policyDispatcher.getRunningCount()).toBe(0);
+      expect(mockWebhookClient.send).not.toHaveBeenCalled();
+      expect(mockIsolationProvider.createWorker).not.toHaveBeenCalled();
+      expect(mockIsolationProvider.cleanupTaskSession).not.toHaveBeenCalled();
     });
 
     it('should adopt a task: increments runningCount, calls createWorker with continueSession: true', async () => {
@@ -9691,6 +9914,22 @@ describe('TaskDispatcher', () => {
         { status: 200, headers: { 'content-type': 'application/json' } }
       );
 
+    it('declines a missing task recovered from metadata before creating its replacement worktree', async () => {
+      const policyDispatcher = new TaskDispatcher(
+        mockConfig, statePersistence, mockWorktreeManager, mockLogForwarder, mockWebhookClient,
+        mockStatusUpdateClient, mockGitHubTokenService, mockLogger,
+        { ...mockIsolationConfig, workerTypePolicy: { isEnabled: (): boolean => false, withStart: vi.fn() } },
+        singleAttemptCompletionControl
+      );
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(createDispatchMetadataResponse()));
+      const result = await policyDispatcher.sendMessage('recovered-task', 'Follow up');
+      expect(result).toMatchObject({
+        ok: false, error: { type: 'worker_type_disabled', message: expect.stringContaining('auto') },
+      });
+      expect(mockWorktreeManager.createWorktree).not.toHaveBeenCalled();
+      expect(mockIsolationProvider.createWorker).not.toHaveBeenCalled();
+    });
+
     it('queues message for running task', async () => {
       const request: CreateTaskRequest = {
         taskId: 'msg-running-task',
@@ -9714,6 +9953,92 @@ describe('TaskDispatcher', () => {
         });
       }
     });
+
+    it('persists concurrent accepted messages in the task record before acknowledging them', async () => {
+      const directory = await mkdtemp(join(tmpdir(), 'intex-durable-queue-'));
+      vi.useFakeTimers();
+      try {
+        const filePath = join(directory, 'state.json');
+        const diskState = new StatePersistence(filePath, mockLogger);
+        const durableDispatcher = new TaskDispatcher(
+          mockConfig,
+          diskState,
+          mockWorktreeManager,
+          mockLogForwarder,
+          mockWebhookClient,
+          mockStatusUpdateClient,
+          mockGitHubTokenService,
+          mockLogger,
+          mockIsolationConfig,
+          singleAttemptCompletionControl
+        );
+        const taskId = 'task_12345678-abcd-4eed-a012-0123456789ab';
+        expect(
+          (
+            await durableDispatcher.submitTask({
+              taskId,
+              workerType: 'auto',
+              prompt: 'Test durable follow-ups',
+              webhookUrl: 'https://example.com/webhook',
+              webhookSecret: 'secret',
+              linearIssueLabels: [],
+              hasChildren: false,
+            })
+          ).ok
+        ).toBe(true);
+        await Promise.all(durableDispatcher.getInFlightPromises());
+
+        const first = durableDispatcher.sendMessage(taskId, 'First concurrent message');
+        const second = durableDispatcher.sendMessage(taskId, 'Second concurrent message');
+        for (const accepted of await Promise.all([first, second])) {
+          expect(accepted).toMatchObject({ ok: true, value: { action: 'queued' } });
+        }
+
+        const restarted = await new StatePersistence(filePath, mockLogger).load();
+        const queued = restarted.tasks[taskId]?.queuedFollowups;
+        expect(queued?.slice().sort()).toEqual([
+          'First concurrent message',
+          'Second concurrent message',
+        ]);
+      } finally {
+        vi.useRealTimers();
+        await rm(directory, { recursive: true, force: true });
+      }
+    });
+
+    it.each(['running', 'completed'] as const)(
+      'declines a message without enqueueing it when a %s task changes before acceptance',
+      async (status) => {
+        const taskId = 'message-state-race';
+        await dispatcher.submitTask({
+          taskId,
+          workerType: 'auto',
+          prompt: 'Initial task',
+          webhookUrl: 'https://example.com/webhook',
+          webhookSecret: 'secret',
+          linearIssueLabels: [],
+          hasChildren: false,
+        });
+        await flushAsync();
+        const stale = await statePersistence.load();
+        const oldTask = stale.tasks[taskId];
+        if (oldTask === undefined) throw new Error('Task not found');
+        oldTask.status = status;
+        const latest = await statePersistence.load();
+        const current = latest.tasks[taskId];
+        if (current === undefined) throw new Error('Task not found');
+        current.status = status === 'running' ? 'completed' : 'running';
+        await statePersistence.save(latest);
+        vi.mocked(statePersistence.load).mockResolvedValueOnce(stale);
+
+        expect(await dispatcher.sendMessage(taskId, 'A message to retry')).toMatchObject({
+          ok: false,
+          error: { type: 'invalid_status', message: expect.stringContaining('Send it again') },
+        });
+        expect((await dispatcher.getTask(taskId))?.queuedFollowups).toBeUndefined();
+        expect(mockIsolationProvider.createWorker).toHaveBeenCalledOnce();
+      }
+    );
 
     it('recreates a missing execution task from dispatch metadata and resumes it', async () => {
       vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(

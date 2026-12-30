@@ -16,30 +16,15 @@ export interface ErrorConfig {
   secondaryAction?: ErrorAction;
 }
 
-export interface ErrorAction {
+export type ErrorAction = {
   label: string;
   variant: 'primary' | 'secondary' | 'danger';
-  getAction: (error: ApiError, helpers: ActionHelpers) => () => void;
-}
+} & (
+  | { action: 'navigate'; navigateTo: string }
+  | { action: 'retry' | 'close' }
+);
 
-export interface ActionHelpers {
-  onClose: () => void;
-  onRetry: () => void;
-  navigate: (path: string) => void;
-}
-
-// Error action types for declarative configuration
-type BuiltAction = 'navigate' | 'retry' | 'close';
-
-// Configuration for each error code
-const ERROR_CONFIGS: Record<
-  string,
-  Omit<ErrorConfig, 'getMessage' | 'primaryAction' | 'secondaryAction'> & {
-    message: string;
-    primaryAction?: Omit<ErrorAction, 'getAction'> & { action: BuiltAction; navigateTo?: string };
-    secondaryAction?: Omit<ErrorAction, 'getAction'> & { action: BuiltAction; navigateTo?: string };
-  }
-> = {
+const ERROR_CONFIGS: Record<string, Omit<ErrorConfig, 'getMessage'> & { message: string }> = {
   WORKER_NOT_CONFIGURED: {
     icon: Settings,
     iconColor: 'text-amber-600 dark:text-amber-400',
@@ -150,51 +135,13 @@ const ERROR_CONFIGS: Record<
   },
 };
 
-function buildAction(
-  actionDef: Omit<ErrorAction, 'getAction'> & { action: BuiltAction; navigateTo?: string }
-): ErrorAction {
-  return {
-    label: actionDef.label,
-    variant: actionDef.variant,
-    getAction: () =>
-      () => {
-        if (actionDef.action === 'navigate' && actionDef.navigateTo !== undefined) {
-          window.location.href = actionDef.navigateTo;
-        } else if (actionDef.action === 'retry') {
-          // Retry is handled by the caller
-          return;
-        } else if (actionDef.action === 'close') {
-          // Close is handled by the caller
-          return;
-        }
-      },
-  };
-}
-
-export function getErrorConfig(error: ApiError, _helpers: ActionHelpers): ErrorConfig {
+export function getErrorConfig(error: ApiError): ErrorConfig {
   const config = ERROR_CONFIGS[error.code] ?? ERROR_CONFIGS['UNKNOWN'];
   if (config === undefined) {
     // Should never happen since UNKNOWN is always defined
     throw new Error('No error config found');
   }
 
-  const result: ErrorConfig = {
-    icon: config.icon,
-    iconColor: config.iconColor,
-    bgColor: config.bgColor,
-    borderColor: config.borderColor,
-    title: config.title,
-    severity: config.severity,
-    showDetails: config.showDetails,
-    getMessage: () => config.message,
-  };
-
-  if (config.primaryAction !== undefined) {
-    result.primaryAction = buildAction(config.primaryAction);
-  }
-  if (config.secondaryAction !== undefined) {
-    result.secondaryAction = buildAction(config.secondaryAction);
-  }
-
-  return result;
+  const { message, ...styleAndActions } = config;
+  return { ...styleAndActions, getMessage: () => message };
 }

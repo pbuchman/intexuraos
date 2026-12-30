@@ -316,9 +316,52 @@ export async function handleIncomingMessage(
   input: IntexIncomingMessage,
   deps: HandleIncomingMessageDeps
 ): Promise<IncomingMessageHandlerResult> {
+  const execute = await prepareIncomingMessage(input, deps);
+  return await execute();
+}
+
+/** Preparation must stay read-only until the caller claims the turn. */
+export async function prepareIncomingMessage(
+  input: IntexIncomingMessage,
+  deps: HandleIncomingMessageDeps
+): Promise<() => Promise<IncomingMessageHandlerResult>> {
+  const currentSession = await deps.sessionRepository.findContinuableSession(input.userId);
+  const textConfirmationDecision =
+    input.sourceType !== 'whatsapp_button' && input.buttonResponse === undefined
+      ? parsePlainTextConfirmationDecision(input.text)
+      : null;
+  if (currentSession !== null && textConfirmationDecision !== null) {
+    const confirmationEvents = await deps.sessionRepository.listEvents(
+      currentSession.id,
+      input.userId
+    );
+    const pendingConfirmation = findLatestDirectTextConfirmation(confirmationEvents);
+    if (pendingConfirmation !== null) {
+      return () => handleConfirmationResponse(
+        input,
+        deps,
+        currentSession,
+        deps.clock.now(),
+        normalizeSessionTimestamp(input.timestamp),
+        {
+          decision: textConfirmationDecision,
+          events: confirmationEvents,
+          pendingConfirmation,
+        }
+      );
+    }
+  }
+
+  return () => executeIncomingMessage(input, deps, currentSession);
+}
+
+async function executeIncomingMessage(
+  input: IntexIncomingMessage,
+  deps: HandleIncomingMessageDeps,
+  currentSession: IntexAgentSession | null
+): Promise<IncomingMessageHandlerResult> {
   const now = deps.clock.now();
   const normalizedUserTimestamp = normalizeSessionTimestamp(input.timestamp);
-  const currentSession = await deps.sessionRepository.findContinuableSession(input.userId);
 
   if (input.sourceType === 'whatsapp_button') {
     return await handleConfirmationResponse(
@@ -328,30 +371,6 @@ export async function handleIncomingMessage(
       now,
       normalizedUserTimestamp
     );
-  }
-
-  const textConfirmationDecision =
-    input.buttonResponse === undefined ? parsePlainTextConfirmationDecision(input.text) : null;
-  if (currentSession !== null && textConfirmationDecision !== null) {
-    const confirmationEvents = await deps.sessionRepository.listEvents(
-      currentSession.id,
-      input.userId
-    );
-    const pendingConfirmation = findLatestDirectTextConfirmation(confirmationEvents);
-    if (pendingConfirmation !== null) {
-      return await handleConfirmationResponse(
-        input,
-        deps,
-        currentSession,
-        now,
-        normalizedUserTimestamp,
-        {
-          decision: textConfirmationDecision,
-          events: confirmationEvents,
-          pendingConfirmation,
-        }
-      );
-    }
   }
 
   const decision = decideSessionTransition({

@@ -57,6 +57,7 @@ export interface SystemPromptParams {
     | 'ask_agent'
     | 'sentry';
   sentryIssue?: SentryIssueTaskContext;
+  isRetry?: boolean;
   executionMemoryContext?: ExecutionMemoryPromptContext;
   trackingCommentId?: string;
   continuationPrNumber?: number;

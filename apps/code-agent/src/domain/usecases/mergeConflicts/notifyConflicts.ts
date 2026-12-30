@@ -9,10 +9,6 @@ export type ConflictCommentPhase =
   | 'failed'
   | 'resolved';
 
-export function buildTaskUrl(taskId: string): string {
-  return buildCodeTaskUrl(taskId);
-}
-
 export function buildConflictCommentBody(params: {
   phase: ConflictCommentPhase;
   repository: string;
@@ -33,7 +29,7 @@ export function buildConflictCommentBody(params: {
   }
 
   if (params.taskId !== undefined) {
-    lines.push('', `Task: [${params.taskId}](${buildTaskUrl(params.taskId)})`);
+    lines.push('', `Task: [${params.taskId}](${buildCodeTaskUrl(params.taskId)})`);
   }
 
   switch (params.phase) {

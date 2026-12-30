@@ -39,10 +39,6 @@ export function defaultRelease(): string | undefined {
   return resolveSentryRelease(process.env);
 }
 
-export function defaultTracesSampleRate(environment: string | undefined): number {
-  return defaultSentryTracesSampleRate(environment);
-}
-
 /**
  * Build the `beforeSend` hook applied to every outbound Sentry event.
  *
@@ -102,7 +98,8 @@ export function initSentry(config: SentryConfig): void {
     return;
   }
 
-  const tracesSampleRate = config.tracesSampleRate ?? defaultTracesSampleRate(config.environment);
+  const tracesSampleRate =
+    config.tracesSampleRate ?? defaultSentryTracesSampleRate(config.environment);
 
   const release = config.release ?? defaultRelease();
 

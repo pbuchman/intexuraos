@@ -1,3 +1,4 @@
+import { normalizeTimestamp } from '../normalizeTimestamp.js';
 import type { MessageDigestStore } from '../ports/messageDigestStore.js';
 
 const AUTHORIZATION_LEASE_MS = 2 * 60 * 1_000;
@@ -106,9 +107,4 @@ function normalizeIdentity(
     return null;
   }
   return { userId, definitionId, runId, idempotencyKey, payloadDigest, ownerDigest };
-}
-
-function normalizeTimestamp(value: string): string | null {
-  const timestamp = Date.parse(value);
-  return Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : null;
 }

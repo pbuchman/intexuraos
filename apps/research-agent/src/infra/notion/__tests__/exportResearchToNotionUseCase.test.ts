@@ -38,7 +38,6 @@ function createMockDeps() {
 
   const mockResearchExportSettings = {
     getResearchPageId: vi.fn(),
-    saveResearchPageId: vi.fn(),
   };
 
   return {

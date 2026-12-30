@@ -197,11 +197,13 @@ describe('WhatsAppCloudApiAdapter', () => {
       });
     });
 
-    it('returns error when send fails', async () => {
+    it('passes safe rejection evidence to the caller without reporting a second error', async () => {
       mockClient.sendTextMessage.mockResolvedValue(
         err({
           code: 'API_ERROR',
           message: 'Send failed',
+          statusCode: 400,
+          providerCode: 131009,
         })
       );
 
@@ -211,7 +213,24 @@ describe('WhatsAppCloudApiAdapter', () => {
       if (!result.ok) {
         expect(result.error.code).toBe('INTERNAL_ERROR');
         expect(result.error.message).toBe('Send failed');
+        expect(result.error.httpStatus).toBe(400);
+        expect(result.error.providerCode).toBe(131009);
       }
+      expect(errorSpy).not.toHaveBeenCalled();
+    });
+
+    it('preserves a send timeout without claiming an HTTP status', async () => {
+      mockClient.sendTextMessage.mockResolvedValue(
+        err({ code: 'TIMEOUT', message: 'WhatsApp message send timed out' })
+      );
+      expect(await adapter.sendMessage('phone-123', '+1234567890', 'Hello!')).toEqual(
+        err({
+          code: 'INTERNAL_ERROR',
+          message: 'WhatsApp message send timed out',
+          transportFailure: 'timeout',
+        })
+      );
+      expect(errorSpy).not.toHaveBeenCalled();
     });
   });
 

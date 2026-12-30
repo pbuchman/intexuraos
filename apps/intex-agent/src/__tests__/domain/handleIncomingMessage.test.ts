@@ -1,3 +1,5 @@
+import { createFakeFirestore, type Firestore } from '@intexuraos/infra-firestore';
+import { deduplicateTranscriptions } from '../../infra/firestore/transcriptionReceipts.js';
 import { err, ok } from '@intexuraos/common-core';
 import { IntexAgentModels } from '@intexuraos/llm-contract';
 import type { IntexAgentRuntimeSettingsV1 } from '@intexuraos/internal-clients';
@@ -20,6 +22,7 @@ import type {
 import { buildUnsupportedCapabilitiesReply } from '../../domain/agent/capabilities.js';
 import {
   handleIncomingMessage,
+  prepareIncomingMessage,
   type IntexAgentRunner,
   type IntexAgentRunnerResult,
   type WhatsAppReplyPublisher,
@@ -60,6 +63,83 @@ function message(overrides: Partial<IntexIncomingMessage> = {}): IntexIncomingMe
 }
 
 describe('handleIncomingMessage', () => {
+  it('propagates the original session read error for ordinary messages', async () => {
+    const repo = new FakeSessionRepository();
+    const failure = new Error('offline');
+    vi.spyOn(repo, 'findContinuableSession').mockRejectedValueOnce(failure);
+
+    await expect(
+      handleIncomingMessage(message(), deps(repo, new FakeRunner([]), new FakeReplyPublisher()))
+    ).rejects.toBe(failure);
+  });
+
+  it('retries a failed initial transcript read and completes only one turn across duplicates', async () => {
+    const repo = new FakeSessionRepository();
+    const firestore = createFakeFirestore() as unknown as Firestore;
+    const transactions = vi.spyOn(firestore, 'runTransaction');
+    const read = vi.spyOn(repo, 'findContinuableSession').mockImplementationOnce(async () => {
+      transactions.mockRejectedValue(new Error('cleanup unavailable'));
+      throw new Error('offline');
+    });
+    const runner = new FakeRunner([
+      { outcome: 'completed', toolName: 'create_note', toolResult: { id: 'note' }, reply: 'Saved.' },
+    ]);
+    const dependencies = deps(repo, runner, new FakeReplyPublisher());
+    const consumer = deduplicateTranscriptions(firestore, (input) =>
+      prepareIncomingMessage(input, dependencies)
+    );
+    const input = message({ transcriptionJobId: 'job', sourceType: 'whatsapp_audio_transcript' });
+
+    await expect(consumer.handle(input)).rejects.toThrow('offline');
+    expect(transactions).not.toHaveBeenCalled();
+    transactions.mockRestore();
+    expect(repo.createdSessions).toHaveLength(0);
+    expect(runner.calls).toHaveLength(0);
+    await expect(consumer.handle(input)).resolves.toEqual({ sessionId: 'session-1' });
+    await expect(consumer.handle(input)).resolves.toEqual({ sessionId: 'session-1' });
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(repo.createdSessions).toHaveLength(1);
+    expect(runner.calls).toHaveLength(1);
+  });
+
+  it('retries a failed spoken confirmation history read and executes the tool only once', async () => {
+    const repo = new FakeSessionRepository();
+    seedPendingConfirmation(repo, {
+      confirmationId: 'confirm-1',
+      toolName: 'create_note',
+      toolArgs: { content: 'Remember this.' },
+    });
+    vi.spyOn(repo, 'listEvents').mockRejectedValueOnce(new Error('history unavailable'));
+    const firestore = createFakeFirestore() as unknown as Firestore;
+    const transactions = vi.spyOn(firestore, 'runTransaction');
+    const runner = new FakeRunner(
+      [],
+      [{ outcome: 'completed', toolName: 'create_note', toolResult: { id: 'note' }, reply: 'Saved.' }]
+    );
+    const replies = new FakeReplyPublisher();
+    const dependencies = deps(repo, runner, replies);
+    const consumer = deduplicateTranscriptions(firestore, (input) =>
+      prepareIncomingMessage(input, dependencies)
+    );
+    const input = message({
+      transcriptionJobId: 'job',
+      sourceType: 'whatsapp_audio_transcript',
+      text: 'Yes.',
+    });
+
+    await expect(consumer.handle(input)).rejects.toThrow('history unavailable');
+    expect(transactions).not.toHaveBeenCalled();
+    expect(runner.executeConfirmedCalls).toHaveLength(0);
+    const result = { sessionId: 'session-existing' };
+    await expect(consumer.handle(input)).resolves.toEqual(result);
+    await expect(consumer.handle(input)).resolves.toEqual(result);
+    expect(eventPayloads(repo, 'confirmation_resolved')).toEqual([
+      { confirmationId: 'confirm-1', resolution: 'accepted' },
+    ]);
+    expect(runner.executeConfirmedCalls).toHaveLength(1);
+    expect(replies.messages).toHaveLength(1);
+  });
+
   it('publishes an acknowledgment separately from a successful final calendar response', async () => {
     const repo = new FakeSessionRepository();
     const replies = new FakeReplyPublisher();

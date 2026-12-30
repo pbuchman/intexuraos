@@ -17,6 +17,11 @@ import type {
   LifecycleProviderConfig,
 } from './worker-entry-types.js';
 import { buildWorkerEnv, resolveForensicsSeccompSecurityOpt } from './worker-env.js';
+import {
+  getErrorHubHostMapping,
+  WORKER_TOKEN_FILE,
+  validateErrorHubCredentialFile,
+} from '../../../shared/error-hub-routing.mjs';
 import { auditLockfile, snapshotLockfile } from './lockfile-guard.js';
 
 export function detectMainGitDir(worktreePath: string): string | null {
@@ -44,6 +49,7 @@ export function detectMainGitDir(worktreePath: string): string | null {
 }
 
 export interface RunAttemptInput {
+  onStarted?: () => void;
   taskId: string;
   config: WorkerConfig;
   workers: Map<string, WorkerEntry>;
@@ -124,6 +130,7 @@ export async function runAttemptInContainer(input: RunAttemptInput): Promise<voi
     });
 
     const execStream = await execInstance.start({ hijack: false, stdin: false });
+    input.onStarted?.();
     execStream.on('data', (chunk: Buffer) => {
       const text = chunk.toString('utf-8');
       worker.attemptLogBuffer += text;
@@ -317,6 +324,10 @@ export function buildCreateContainerSpec(
       ]
     : ['no-new-privileges'];
   const ulimits = providerConfig.forensicsMode ? [{ Name: 'core', Soft: -1, Hard: -1 }] : undefined;
+  const errorHubHostMapping = getErrorHubHostMapping(
+    config.secrets.ERROR_HUB_HOST,
+    providerConfig.errorHubConnectAddress
+  );
 
   const binds = volume.buildBinds({
     worktreePath,
@@ -330,6 +341,10 @@ export function buildCreateContainerSpec(
     taskForensicsPath,
   });
 
+  const tokenFile = config.requiresErrorHub === true ? providerConfig.errorHubTokenFile : undefined;
+  if (tokenFile !== undefined) {
+    env.push(`ERROR_HUB_TOKEN_FILE=${WORKER_TOKEN_FILE}`);
+  }
   const spec: Docker.ContainerCreateOptions = {
     Image: resolvedImage,
     name: `code-worker-${taskId}`,
@@ -339,7 +354,13 @@ export function buildCreateContainerSpec(
     Tty: false,
     HostConfig: {
       Binds: binds,
+      ...(tokenFile !== undefined && {
+        Mounts: [{ Type: 'bind', Source: tokenFile, Target: WORKER_TOKEN_FILE, ReadOnly: true }],
+      }),
       NetworkMode: network.getNetworkMode(),
+      ...(errorHubHostMapping !== undefined && {
+        ExtraHosts: [`${errorHubHostMapping.hostname}:${errorHubHostMapping.address}`],
+      }),
       ReadonlyRootfs: false,
       Tmpfs: volume.buildTmpfs(),
       CapDrop: ['ALL'],
@@ -363,7 +384,7 @@ export interface ResumeInput {
   workers: Map<string, WorkerEntry>;
   preservedWorkers: Map<string, PreservedWorkerEntry>;
   logger: Logger;
-  runAttempt: (taskId: string, config: WorkerConfig) => void;
+  runAttempt: (taskId: string, config: WorkerConfig) => Promise<void>;
 }
 
 export async function resumeFromPreserved(input: ResumeInput): Promise<WorkerHandle | null> {
@@ -397,7 +418,7 @@ export async function resumeFromPreserved(input: ResumeInput): Promise<WorkerHan
       { taskId, containerId: preserved.containerId },
       'Restored preserved container for resume'
     );
-    runAttempt(taskId, config);
+    await runAttempt(taskId, config);
     return handle;
   }
 
@@ -434,7 +455,7 @@ export async function resumeFromOrphan(input: ResumeInput): Promise<WorkerHandle
         { taskId, containerId: orphanInfo.Id },
         'Reusing orphaned container for resume after restart'
       );
-      runAttempt(taskId, config);
+      await runAttempt(taskId, config);
       return handle;
     }
 
@@ -458,7 +479,7 @@ export interface CreateWorkerOrchInput {
   preservedWorkers: Map<string, PreservedWorkerEntry>;
   logger: Logger;
   resolveRuntime: () => WorkerRuntime;
-  runAttempt: (taskId: string, config: WorkerConfig) => void;
+  runAttempt: (taskId: string, config: WorkerConfig) => Promise<void>;
 }
 
 export async function createWorkerOrchestration(
@@ -488,7 +509,7 @@ export async function createWorkerOrchestration(
     }
     await volume.writePromptFiles(existingWorker.taskSecretsPath, systemPrompt, prompt);
     volume.ensureTaskForensicsPath(taskId);
-    runAttempt(taskId, config);
+    await runAttempt(taskId, config);
     return existingWorker.handle;
   }
 
@@ -561,6 +582,9 @@ export async function createWorkerOrchestration(
     fs.mkdirSync(volume.getPnpmCachePath(), { recursive: true });
     fs.mkdirSync(volume.getCorepackCachePath(), { recursive: true });
 
+    if (config.requiresErrorHub === true && providerConfig.errorHubTokenFile !== undefined) {
+      validateErrorHubCredentialFile(providerConfig.errorHubTokenFile);
+    }
     const { spec } = buildCreateContainerSpec({
       taskId,
       runtime,
@@ -629,7 +653,7 @@ export async function createWorkerOrchestration(
     });
 
     if (providerConfig.managedAttemptsMode) {
-      runAttempt(taskId, config);
+      await runAttempt(taskId, config);
     } else {
       dockerContainer
         .wait()

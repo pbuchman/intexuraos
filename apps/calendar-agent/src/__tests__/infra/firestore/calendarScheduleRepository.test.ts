@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
-import { err, ok } from '@intexuraos/common-core';
+import * as firestore from '@intexuraos/infra-firestore';
+import { err, MonitoringWatchError, ok } from '@intexuraos/common-core';
 import { createFakeFirestore, resetFirestore, setFirestore, getFirestoreSnapshotCacheDiagnostics } from '@intexuraos/infra-firestore';
 import { createCalendarScheduleRepository } from '../../../infra/firestore/calendarScheduleRepository.js';
 import { runDueSchedules, type CalendarSchedule, type WhatsAppScheduleClient } from '../../../domain/index.js';
@@ -270,6 +271,79 @@ describe('calendarScheduleRepository', () => {
       expect(client.sendOutboundMatrixMessageCalls).toHaveLength(operation === 'finish' ? 2 : 1);
     }
   );
+
+  describe('monitoring during Firestore reconnects', () => {
+    const now = '2026-07-04T14:00:00.000Z';
+
+    function watchedRepository(): {
+      repo: ReturnType<typeof createCalendarScheduleRepository>;
+      schedules: Mock<() => Promise<CalendarSchedule[]>>;
+      runs: Mock<() => Promise<never[]>>;
+    } {
+      vi.useFakeTimers();
+      const schedules = vi.fn<() => Promise<CalendarSchedule[]>>().mockResolvedValue([]);
+      const runs = vi.fn<() => Promise<never[]>>().mockResolvedValue([]);
+      vi.spyOn(firestore, 'createFirestoreSnapshotCache')
+        .mockReturnValueOnce({ read: schedules, close: vi.fn(), diagnostics: vi.fn() })
+        .mockReturnValueOnce({ read: runs, close: vi.fn(), diagnostics: vi.fn() });
+      return { repo: createCalendarScheduleRepository(), schedules, runs };
+    }
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    });
+
+    it.each([40, 102])('rechecks both watches after a transient run gap at %i ms', async (age) => {
+      const { repo, schedules, runs } = watchedRepository();
+      runs.mockRejectedValueOnce(new MonitoringWatchError('opened', age, false));
+      schedules.mockResolvedValueOnce([]).mockResolvedValueOnce([schedule()]);
+      const result = expect(repo.monitoring?.(now)).resolves.toMatchObject({ pendingCount: 1 });
+      await vi.advanceTimersByTimeAsync(999);
+      expect(runs).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await result;
+      expect(runs).toHaveBeenCalledTimes(2);
+      expect(schedules).toHaveBeenCalledTimes(2);
+    });
+
+    it('surfaces the latest error if a schedule watch is still opening after one retry', async () => {
+      const { repo, schedules } = watchedRepository();
+      const latest = new MonitoringWatchError('opened', 1073, false);
+      schedules.mockRejectedValueOnce(new MonitoringWatchError('opened', 73, false))
+        .mockRejectedValue(latest);
+      const result = expect(repo.monitoring?.(now)).rejects.toBe(latest);
+      await vi.advanceTimersByTimeAsync(1000);
+      await result;
+      expect(schedules).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['schedules', 'runs'])(
+      'reports a disconnect immediately when %s is opening',
+      async (opening) => {
+        const { repo, schedules, runs } = watchedRepository();
+        const opened = new MonitoringWatchError('opened', 40, false);
+        const disconnected = new MonitoringWatchError('disconnected', 100, false);
+        schedules.mockRejectedValueOnce(opening === 'schedules' ? opened : disconnected);
+        runs.mockRejectedValueOnce(opening === 'runs' ? opened : disconnected);
+
+        await expect(repo.monitoring?.(now)).rejects.toBe(disconnected);
+        expect(schedules).toHaveBeenCalledTimes(1);
+        expect(runs).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it.each(['disconnected', 'stale', 'filter', 'reset'] as const)(
+      'reports %s immediately',
+      async (reason) => {
+        const { repo, schedules } = watchedRepository();
+        const error = new MonitoringWatchError(reason, 100, false);
+        schedules.mockRejectedValueOnce(error);
+        await expect(repo.monitoring?.(now)).rejects.toBe(error);
+        expect(schedules).toHaveBeenCalledTimes(1);
+      }
+    );
+  });
 
   it('watches monitoring once while due schedules and seven-day expiry advance without writes', async () => {
     const repository = createCalendarScheduleRepository();

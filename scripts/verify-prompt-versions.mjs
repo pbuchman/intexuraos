@@ -12,10 +12,11 @@
  *   node scripts/verify-prompt-versions.mjs
  */
 
-import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { join, resolve, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execSync } from 'node:child_process';
+import { findTsFiles } from './lib/find-ts-files.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SEMVER_REGEX = /^\d+\.\d+\.\d+$/;
@@ -26,33 +27,6 @@ const PROMPT_BUILDER_REGEX = /(?:export\s+)?(?:const|let)\s+\w+\s*:\s*PromptBuil
 const PLAIN_BUILDER_REGEX = /^\s*export\s+function\s+(build\w+Prompt)\s*\(/m;
 // Matches any `// prompt-version-exempt:<reason>` marker anywhere in file
 const EXEMPTION_REGEX = /\/\/\s*prompt-version-exempt:/;
-
-/**
- * Recursively find TypeScript source files (not tests, not dist).
- */
-function findTsFiles(dir, files = []) {
-  if (!existsSync(dir)) {
-    return files;
-  }
-
-  for (const entry of readdirSync(dir)) {
-    const fullPath = join(dir, entry);
-    const stat = statSync(fullPath);
-
-    if (
-      stat.isDirectory() &&
-      entry !== 'node_modules' &&
-      entry !== 'dist' &&
-      entry !== '__tests__'
-    ) {
-      findTsFiles(fullPath, files);
-    } else if (entry.endsWith('.ts') && !entry.endsWith('.test.ts') && !entry.endsWith('.d.ts')) {
-      files.push(fullPath);
-    }
-  }
-
-  return files;
-}
 
 /**
  * Check if a file contains a PromptBuilder typed export (not in comments).

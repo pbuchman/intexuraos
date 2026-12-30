@@ -24,4 +24,5 @@ export interface WhatsAppError {
   code: 'API_ERROR' | 'NETWORK_ERROR' | 'INVALID_CONFIG' | 'TIMEOUT';
   message: string;
   statusCode?: number;
+  providerCode?: number;
 }

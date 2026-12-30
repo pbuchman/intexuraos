@@ -660,10 +660,16 @@ describe('processWebhook', () => {
       const issueNotFoundLog = warnCalls.find(
         (c) => c.message === 'Cannot authenticate Linear webhook without a configured issue team'
       );
-      expect(issueNotFoundLog).toBeDefined();
+      expect(issueNotFoundLog?.context?.['_skipSentry']).toBe(true);
+      expect(issueNotFoundLog?.context?.['_sentryTags']).toEqual({
+        'linear.operation': 'authenticate_comment',
+        'linear.issue_lookup': 'not_found',
+        'http.status_code': '401',
+      });
     });
 
     it('returns unauthorized when issue has no teamId', async () => {
+      const capturingLogger = createCapturingLogger();
       const issue = createSyncedIssue();
       issue.teamId = '';
       issueRepo.setIssue(issue);
@@ -683,10 +689,17 @@ describe('processWebhook', () => {
           commentRepository: commentRepo,
           codeAgentClient,
           validateSignature: createValidSignatureValidator(),
-          logger,
+          logger: capturingLogger,
         }
       );
 
+      const warning = capturingLogger.calls.find((call) => call.level === 'warn');
+      expect(warning?.context?.['_skipSentry']).not.toBe(true);
+      expect(warning?.context?.['_sentryTags']).toEqual({
+        'linear.operation': 'authenticate_comment',
+        'linear.issue_lookup': 'empty_team_id',
+        'http.status_code': '401',
+      });
       expectUnauthorized(result);
       expect(result.message).toBe('Invalid webhook signature');
     });
@@ -1084,6 +1097,7 @@ describe('processWebhook', () => {
     });
 
     it('returns error when issue lookup fails for comment', async () => {
+      const capturingLogger = createCapturingLogger();
       issueRepo.setShouldFailFindById(true);
 
       const result = await processWebhook(
@@ -1101,12 +1115,17 @@ describe('processWebhook', () => {
           commentRepository: commentRepo,
           codeAgentClient,
           validateSignature: createValidSignatureValidator(),
-          logger,
+          logger: capturingLogger,
         }
       );
 
       expect(result.outcome).toBe('error');
       expect((result as { message: string }).message).toBe('Failed to lookup issue');
+      const lookupError = capturingLogger.calls.find(
+        (call) => call.level === 'error' && call.message === 'Failed to lookup issue for webhook authentication'
+      );
+      expect(lookupError).toBeDefined();
+      expect(lookupError?.context?.['_skipSentry']).not.toBe(true);
     });
 
     it('returns unauthorized when comment issueId is empty string', async () => {

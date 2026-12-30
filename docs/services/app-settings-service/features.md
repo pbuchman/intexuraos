@@ -32,7 +32,7 @@ The service exposes its OpenAPI specification at `/openapi.json` and Swagger UI 
 
 - **No business endpoints** since v3.6.0 — all LLM pricing and usage cost routes were removed
 - **No domain logic** — domain ports and Firestore infra layers are empty scaffolds
-- **No test files** — all tests were removed alongside the pricing functionality
+- Health and OpenAPI endpoints have regression tests in `src/__tests__/server.test.ts`.
 - **Candidate for consolidation** — the service's remaining responsibilities (health anchor, OpenAPI spec) could be absorbed by another service
 
 ---

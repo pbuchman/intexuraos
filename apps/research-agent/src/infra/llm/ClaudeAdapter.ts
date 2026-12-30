@@ -13,6 +13,7 @@ import type {
   LlmResearchResult,
   ResearchProviderCallOptions,
 } from '../../domain/research/index.js';
+import { mapToLlmError } from './mapToLlmError.js';
 
 export class ClaudeAdapter implements LlmResearchProvider {
   private readonly client: ClaudeClient;
@@ -63,13 +64,4 @@ export class ClaudeAdapter implements LlmResearchProvider {
     );
     return result;
   }
-}
-
-function mapToLlmError(error: { code: string; message: string }): LlmError {
-  const validCodes = ['API_ERROR', 'TIMEOUT', 'INVALID_KEY', 'RATE_LIMITED'] as const;
-  const code = validCodes.includes(error.code as (typeof validCodes)[number])
-    ? (error.code as LlmError['code'])
-    : 'API_ERROR';
-
-  return { code, message: error.message };
 }

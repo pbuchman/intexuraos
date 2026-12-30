@@ -321,6 +321,59 @@ describe('outboundMessageRepository', () => {
       expect(JSON.stringify(snapshot.data())).not.toContain(idempotencyKey);
     });
 
+    it('fences stale preparation owners while keeping uncertain sends terminal', async () => {
+      const claim = {
+        userId: 'owner',
+        idempotencyKey,
+        payloadDigest,
+        now,
+        expiresAt: 1800000000,
+        prepareBeforeSend: true,
+      };
+      const later = '2026-07-20T10:00:30.000Z';
+      const acquired = { ok: true, disposition: 'acquired' };
+      expect(await repository.reserveIdempotentDelivery(claim)).toEqual(acquired);
+      expect(await repository.getIdempotentDeliveryState(claim)).toEqual(ok({ status: 'pending' }));
+      expect(await repository.reserveIdempotentDelivery(claim)).toMatchObject({
+        disposition: 'duplicate_in_flight',
+      });
+      expect(
+        await repository.reserveIdempotentDelivery({ ...claim, now: '2026-07-20T10:00:29.999Z' })
+      ).toMatchObject({ disposition: 'duplicate_in_flight' });
+      expect(await repository.reserveIdempotentDelivery({ ...claim, now: later })).toEqual(
+        acquired
+      );
+      const stale = { ...claim, now: later, claimedAt: now };
+      const current = { ...stale, claimedAt: later };
+      const invalid = { ok: false, code: 'INVALID_STATE' };
+      expect(await repository.startPreparedDelivery(stale)).toEqual(invalid);
+      expect(
+        await repository.markIdempotentDeliveryFailed({ ...stale, failureCode: 'FAILED' })
+      ).toEqual(invalid);
+      expect(await repository.markIdempotentDeliveryAmbiguous(claim)).toEqual(invalid);
+      expect(await repository.startPreparedDelivery({ ...current, userId: 'other' })).toEqual(
+        invalid
+      );
+      expect(
+        await repository.startPreparedDelivery({ ...current, payloadDigest: 'b'.repeat(64) })
+      ).toEqual(invalid);
+      vi.spyOn(fakeFirestore, 'runTransaction').mockRejectedValueOnce(new Error('unavailable'));
+      expect(await repository.startPreparedDelivery(current)).toMatchObject({
+        code: 'PERSISTENCE_ERROR',
+      });
+      expect(await repository.startPreparedDelivery(current)).toEqual({
+        ok: true,
+        disposition: 'applied',
+      });
+      expect(await repository.startPreparedDelivery(current)).toEqual(invalid);
+      expect(
+        await repository.markIdempotentDeliveryFailed({ ...current, failureCode: 'FAILED' })
+      ).toEqual(invalid);
+      expect(
+        await repository.reserveIdempotentDelivery({ ...claim, now: '2026-07-20T10:30:00.000Z' })
+      ).toMatchObject({ disposition: 'duplicate_ambiguous' });
+    });
+
     it('creates a user-bound v2 receipt and exposes pending only to its owner', async () => {
       await repository.reserveIdempotentDelivery({
         userId: 'synthetic-digest-user',
@@ -400,6 +453,36 @@ describe('outboundMessageRepository', () => {
         })
       ).resolves.toEqual({ ok: true, disposition: 'duplicate_failed' });
     });
+
+    it.each([
+      {
+        key: `transcription:${'a'.repeat(64)}:0`,
+        failureCode: 'TRANSCRIPTION_PREPARATION_FAILED',
+        allowed: true,
+      },
+      {
+        key: `transcription:${'a'.repeat(64)}:1`,
+        failureCode: 'TRANSCRIPTION_PREPARATION_FAILED',
+        allowed: false,
+      },
+      {
+        key: `transcription:${'a'.repeat(64)}:0`,
+        failureCode: 'PROVIDER_REJECTED',
+        allowed: false,
+      },
+      { key: 'other:delivery', failureCode: 'TRANSCRIPTION_PREPARATION_FAILED', allowed: false },
+    ])(
+      'scopes pre-send transcription retries to the first part ($key, $failureCode)',
+      async ({ key, failureCode, allowed }) => {
+        const request = { idempotencyKey: key, payloadDigest, now, userId: 'owner' };
+        await repository.reserveIdempotentDelivery({ ...request, expiresAt: 1_800_000_000 });
+        await repository.markIdempotentDeliveryFailed({ ...request, failureCode });
+        const authorization = await repository.authorizeIdempotentDeliveryRetry(request);
+        expect(authorization).toEqual(
+          allowed ? { ok: true, disposition: 'applied' } : { ok: false, code: 'INVALID_STATE' }
+        );
+      }
+    );
 
     it.each([
       'MAPPING_MISSING',
