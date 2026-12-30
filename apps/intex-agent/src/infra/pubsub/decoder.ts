@@ -70,6 +70,7 @@ function decodeJson(data: string): unknown {
 function toIntexIncomingMessage(event: Record<string, unknown>): IntexIncomingMessage {
   const userId = requiredString(event, 'userId');
   const messageId = requiredString(event, 'messageId');
+  const transcriptionJobId = optionalString(event, 'transcriptionJobId');
   const text = requiredStringAllowingEmpty(event, 'text');
   const sourceType = requiredString(event, 'sourceType');
   const sourceUrl = optionalString(event, 'sourceUrl');
@@ -82,6 +83,7 @@ function toIntexIncomingMessage(event: Record<string, unknown>): IntexIncomingMe
     type: 'intex.message.ingest',
     userId,
     messageId,
+    ...(transcriptionJobId !== undefined ? { transcriptionJobId } : {}),
     text,
     sourceType,
     ...(sourceUrl !== undefined ? { sourceUrl } : {}),

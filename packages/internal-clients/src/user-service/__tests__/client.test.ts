@@ -1340,30 +1340,15 @@ describe('createUserServiceClient', () => {
     });
 
     it('bounds time spent on a single lookup, including reading a stalled body', async () => {
-      vi.useFakeTimers();
-      const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
-        const response = new Response();
-        vi.spyOn(response, 'text').mockImplementation(
-          () =>
-            new Promise((_resolve, reject) => {
-              init?.signal?.addEventListener('abort', () => {
-                reject(new DOMException('timeout', 'AbortError'));
-              });
-            })
-        );
-        return response;
+      const scope = nock('http://localhost:3000')
+        .get('/internal/users/by-github-username/octocat')
+        .delayBody(3000)
+        .reply(200, { success: true, data: { userId: 'late' } });
+      expect(await createUserServiceClient(config).resolveGitHubUsername('octocat')).toMatchObject({
+        ok: false,
+        error: { code: 'NETWORK_ERROR', networkCode: 'ETIMEDOUT' },
       });
-      try {
-        const lookup = createUserServiceClient(config).resolveGitHubUsername('octocat');
-        await vi.advanceTimersByTimeAsync(2000);
-        expect(await lookup).toMatchObject({
-          ok: false,
-          error: { code: 'NETWORK_ERROR', networkCode: 'ETIMEDOUT' },
-        });
-      } finally {
-        fetch.mockRestore();
-        vi.useRealTimers();
-      }
+      scope.done();
     });
 
     it('returns userId on success', async () => {

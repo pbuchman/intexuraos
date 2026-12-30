@@ -98,6 +98,7 @@ async function prepare(input: TranscriptionReplyInput): Promise<Preparation> {
         type: 'intex.message.ingest',
         userId: event.userId,
         messageId: message.waMessageId,
+        transcriptionJobId: event.jobId,
         sourceType: video ? 'whatsapp_video_transcript' : 'whatsapp_audio_transcript',
         text: transcript,
         whatsappSender: message.fromNumber,

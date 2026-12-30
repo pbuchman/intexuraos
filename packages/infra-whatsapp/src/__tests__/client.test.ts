@@ -160,33 +160,26 @@ describe('WhatsAppClient', () => {
     it('bounds a stalled send and reports an ambiguous timeout without a second POST', async () => {
       const controller = new AbortController();
       const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
-      const send = vi.spyOn(globalThis, 'fetch').mockImplementation(
-        (_url, init) =>
-          new Promise<Response>((_resolve, reject) => {
-            init?.signal?.addEventListener('abort', () => {
-              reject(new DOMException('Timed out', 'TimeoutError'));
-            });
-          })
-      );
+      const scope = nock(GRAPH_API_BASE)
+        .post(`/v22.0/${PHONE_NUMBER_ID}/messages`)
+        .delayConnection(500)
+        .reply(200, { messages: [{ id: 'late' }] });
+      const request = vi.fn(() => controller.abort());
+      scope.on('request', request);
       try {
         const pending = createWhatsAppClient(config).sendTextMessage({
           to: 'synthetic',
           message: 'synthetic',
         });
         expect(timeout).toHaveBeenCalledWith(30_000);
-        expect(send).toHaveBeenCalledWith(
-          expect.any(String),
-          expect.objectContaining({ signal: controller.signal })
-        );
-        controller.abort();
         expect(await pending).toEqual({
           ok: false,
           error: { code: 'TIMEOUT', message: 'WhatsApp message send timed out' },
         });
-        expect(send).toHaveBeenCalledTimes(1);
+        scope.done();
+        expect(request).toHaveBeenCalledTimes(1);
       } finally {
         timeout.mockRestore();
-        send.mockRestore();
       }
     });
 

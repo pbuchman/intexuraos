@@ -1,0 +1,38 @@
+import { createHash } from 'node:crypto';
+import type { Firestore } from '@intexuraos/infra-firestore';
+import type { IncomingMessageHandler } from '../../domain/ports/incomingMessageHandler.js';
+
+export function deduplicateTranscriptions(
+  firestore: Firestore,
+  handler: IncomingMessageHandler
+): IncomingMessageHandler {
+  return {
+    async handle(input): ReturnType<IncomingMessageHandler['handle']> {
+      if (input.transcriptionJobId === undefined) return await handler.handle(input);
+
+      // Pub/Sub IDs change when a preparation lease is reclaimed. Keep the WhatsApp
+      // message ID intact for replies and claim the logical job before any turn effects.
+      const id = createHash('sha256')
+        .update(JSON.stringify([input.userId, input.messageId, input.transcriptionJobId]))
+        .digest('hex');
+      const ref = firestore.collection('intex_agent_transcription_receipts').doc(id);
+      const sessionId = await firestore.runTransaction(async (transaction) => {
+        const snapshot = await transaction.get(ref);
+        if (!snapshot.exists) {
+          transaction.set(ref, { startedAt: new Date().toISOString() });
+          return undefined;
+        }
+        const previous: unknown = snapshot.data()?.['sessionId'];
+        // An interrupted turn may have already executed tools. Retry delivery for
+        // completion or dead-letter inspection without replaying uncertain effects.
+        if (typeof previous !== 'string') throw new Error('Transcription turn is unconfirmed');
+        return previous;
+      });
+      if (sessionId !== undefined) return { sessionId };
+
+      const result = await handler.handle(input);
+      await ref.update({ sessionId: result.sessionId });
+      return result;
+    },
+  };
+}

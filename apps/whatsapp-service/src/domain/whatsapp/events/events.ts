@@ -314,6 +314,7 @@ export type IntexMessageSourceType =
  * Triggers realtime session handling and tool execution.
  */
 export interface IntexMessageIngestEvent {
+  transcriptionJobId?: string;
   notificationContext?: NotificationContext;
   /**
    * Event type identifier.

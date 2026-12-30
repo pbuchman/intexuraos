@@ -5117,12 +5117,27 @@ describe('Pub/Sub Routes', () => {
         }
       );
 
-      it('does not POST when the send transition is unconfirmed', async () => {
+      it('preserves the Intex job key and sends each part once after an unconfirmed transition', async () => {
         vi.spyOn(outboundMessageRepository, 'startPreparedDelivery').mockRejectedValueOnce(
           new Error('lost response')
         );
-        expect(await deliver()).toBe(503);
-        expect(whatsappCloudApi.getSentMessages()).toHaveLength(0);
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+          expect(await deliver()).toBe(503);
+          expect(whatsappCloudApi.getSentMessages()).toHaveLength(0);
+          vi.setSystemTime(Date.now() + 31_000);
+          expect(await deliver()).toBe(200);
+          expect(await deliver()).toBe(200);
+          const events = eventPublisher.getIntexMessageIngestEvents();
+          expect(events.map(event => event.transcriptionJobId)).toEqual(['job-123', 'job-123']);
+          expect(events[1]).toEqual(events[0]);
+          expect(whatsappCloudApi.getSentMessages().map(part => part.message)).toEqual([
+            'Transcription:\n' + transcript.slice(0, 4081),
+            transcript.slice(4081),
+          ]);
+        } finally {
+          vi.useRealTimers();
+        }
       });
 
       it.each([{ seconds: [0, 0, 1200, 1200] }, { seconds: [0, 10, 30, 70, 150] }])(
@@ -5323,6 +5338,7 @@ describe('Pub/Sub Routes', () => {
           userId: 'user-audio',
           messageId: 'wamid.voice.1',
           sourceType: 'whatsapp_audio_transcript',
+          transcriptionJobId: 'job-123',
           text: 'Buy milk and call Joanna.',
           whatsappSender: '15551234567',
           timestamp: '2026-06-28T10:00:00.000Z',
@@ -5376,6 +5392,7 @@ describe('Pub/Sub Routes', () => {
           userId: 'user-video',
           messageId: 'wamid.video.1',
           sourceType: 'whatsapp_video_transcript',
+          transcriptionJobId: 'job-video-123',
           text: 'Video transcript text.',
           whatsappSender: '15551234567',
           timestamp: '2026-06-28T10:05:00.000Z',
@@ -5414,6 +5431,7 @@ describe('Pub/Sub Routes', () => {
           userId: 'user-video',
           messageId: 'wamid.video.1',
           sourceType: 'whatsapp_video_transcript',
+          transcriptionJobId: 'job-video-123',
           text: 'Video transcript without media kind.',
           whatsappSender: '15551234567',
           timestamp: '2026-06-28T10:05:00.000Z',
