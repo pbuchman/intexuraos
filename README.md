@@ -4,7 +4,7 @@
   </a>
 
   <p>
-    <a href="https://github.com/pbuchman/intexuraos/actions"><img src="https://img.shields.io/github/actions/workflow/status/pbuchman/intexuraos/ci.yml?branch=main&label=Build&style=flat-square&logo=github" alt="Build Status"></a>
+    <a href="https://github.com/pbuchman/intexuraos/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://img.shields.io/github/actions/workflow/status/pbuchman/intexuraos/ci.yml?branch=main&label=CI&style=flat-square&logo=github" alt="Main branch CI workflow status"></a>
     <img src="https://img.shields.io/badge/Coverage_Gate-95%25-success?style=flat-square&logo=codecov" alt="95% coverage gate">
     <img src="https://img.shields.io/badge/TypeScript-Strict-blue?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript Strict">
     <img src="https://img.shields.io/badge/LLM_Access-OpenRouter-purple?style=flat-square" alt="Application LLM access through OpenRouter">
@@ -16,9 +16,11 @@
 >
 > Send a WhatsApp message, dashboard task, GitHub comment, link, or research question. IntexuraOS routes it to a specialist agent, performs the work through typed service boundaries, verifies the result, and notifies you when there is something to review.
 >
-> A thought becomes a note. A date becomes a calendar event. A link becomes an enriched bookmark. A question becomes a multi-model research report. A bug report becomes a planned, tested code change running on your own machine.
+> A thought becomes a note. A date becomes a calendar event. A link becomes an enriched bookmark. A question becomes a multi-model research report. A code request can become a reviewable pull request.
 
-**[Why It Is Different](#why-it-is-different)** · **[Agentic Patterns](#agentic-patterns-in-production)** · **[System Flow](#system-flow)** · **[Self-Building Code](#flagship-subsystem-self-building-code)** · **[Research Council](#multi-model-research-council)** · **[Engineering Proof](#engineering-proof)** · **[Getting Started](#getting-started)** · **[Documentation](#documentation)**
+**Inspect it without an account:** the image above uses demo content. Follow [Code delivery and evidence](#code-delivery) to see the workflow and a public pull request with a regression test.
+
+**[Why It Is Different](#why-it-is-different)** · **[Agentic Patterns](#agentic-patterns-in-production)** · **[System Flow](#system-flow)** · **[Code Delivery](#code-delivery)** · **[Research Council](#multi-model-research-council)** · **[Engineering Proof](#engineering-proof)** · **[Getting Started](#getting-started)** · **[Documentation](#documentation)**
 
 ---
 
@@ -38,13 +40,13 @@ See [CHANGELOG.md](CHANGELOG.md) for all release changes.
 
 IntexuraOS is not one general assistant with a long tool list. It is a set of narrow agents, each with one domain, wrapped in deterministic software that controls what the model is allowed to do.
 
-| What it is not                 | What IntexuraOS does instead                                                                                                                                   |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Not one generic chatbot**    | Specialist agents own notes, calendar, research, bookmarks, writing, RAG, notifications, Linear, GitHub, and code execution.                                   |
-| **Not just tool calling**      | Tool access is typed, gated, audited, and service-owned; unsupported requests fail clearly instead of being forced through a fallback workflow.                |
-| **Not just RAG**               | Retrieval is domain-specific, citation-validated, and connected to user knowledge plus recent WhatsApp/mobile context.                                         |
-| **Not just autonomous coding** | Code runs locally on your worker machine, inside isolated containers, with design review, independent verification, retry, and PR delivery.                    |
-| **Not prompt glue**            | Prompts are semver-versioned, LLM usage is attributed by prompt type, malformed model outputs are repaired or stored for review, and service state is durable. |
+| What it is not               | What IntexuraOS does instead                                                                                                                                   |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Not one generic chatbot**  | Specialist agents own notes, calendar, research, bookmarks, writing, RAG, notifications, Linear, GitHub, and code execution.                                   |
+| **Not just tool calling**    | Tool access is typed, gated, audited, and service-owned; unsupported requests fail clearly instead of being forced through a fallback workflow.                |
+| **Not just RAG**             | Retrieval is domain-specific, citation-validated, and connected to user knowledge plus recent WhatsApp/mobile context.                                         |
+| **Not just code generation** | Planning can pause for review. A configured worker executes in an isolated container, and completion contracts check the result it reports.                    |
+| **Not prompt glue**          | Prompts are semver-versioned, LLM usage is attributed by prompt type, malformed model outputs are repaired or stored for review, and service state is durable. |
 
 The result is closer to a personal operating system than a productivity app: a single front door into many safe, inspectable workflows.
 
@@ -58,7 +60,7 @@ The result is closer to a personal operating system than a productivity app: a s
 | Writing-state agent         | [`hellscript-agent`](docs/services/hellscript-agent/features.md)                                                       | User utterances become durable buffer events before drafts are generated from personal writing samples.  |
 | Extraction-to-action agents | [`calendar-agent`](docs/services/calendar-agent/features.md), [`linear-agent`](docs/services/linear-agent/features.md) | Natural language is parsed into structured data, validated, and either executed or stored for recovery.  |
 | Summarization memory        | [`message-digest-service`](docs/services/message-digest-service/features.md)                                           | Scheduled WhatsApp group and direct-chat summaries retain bounded continuity between runs.               |
-| Autonomous code agent       | [`code-agent`](docs/services/code-agent/features.md) + [`orchestrator`](docs/services/orchestrator/features.md)        | Design, execution, verification, PR creation, GitHub feedback, and retry form a full code delivery loop. |
+| Code delivery               | [`code-agent`](docs/services/code-agent/features.md) + [`orchestrator`](docs/services/orchestrator/features.md)        | Planning and execution are separate, with inspectable completion evidence and retry policy.              |
 | Execution memory            | [`code-agent`](docs/services/code-agent/features.md)                                                                   | Prior code-task lessons are retrieved and injected into future execution tasks with post-run evaluation. |
 
 ## System Flow
@@ -137,37 +139,35 @@ You submit tasks while walking, commuting, or thinking of something else. WhatsA
 
 Direct tools cover notes, calendar queries and updates, research drafts, bookmarks, code tasks, configured external saving, and personal preferences. Read-only calendar and preference queries can return immediately; changes require confirmation. Unsupported requests get a clear response.
 
-## Flagship Subsystem: Self-Building Code
+<a name="flagship-subsystem-self-building-code"></a>
 
-Most AI coding tools assume you are sitting at a keyboard. IntexuraOS does not.
+## Code Delivery
 
-You describe the change through WhatsApp, the dashboard, Linear, or GitHub. The code agent designs the approach, pauses for review when needed, dispatches execution to a local worker, runs tests, creates a pull request, updates Linear, and reports progress back through the dashboard and WhatsApp.
-
-Your source code stays on infrastructure you control. The orchestrator runs on your worker machine and creates a separate isolated container for each task. Each task gets its own checkout, credentials, logs, and lifecycle state.
+On the plan-first path, Intex asks the user to confirm the proposed WhatsApp action before creating the task. The planning task produces a reviewable outcome. The user can then explicitly start implementation from the dashboard. The implementation uses a configured worker and can produce a PR for review. An explicitly selected execution mode and some issue-driven paths do not require a separate plan.
 
 ```mermaid
-flowchart LR
-    START[Task submitted] --> PLAN[Planning agent writes design]
-    PLAN --> REVIEW{Design approved?}
-    REVIEW -->|yes| EXEC[Execution agent writes code]
-    REVIEW -->|changes requested| PLAN
-    EXEC --> TEST[Run tests and checks]
-    TEST --> VERIFY[Independent completion verifier]
-    VERIFY -->|passed| PR[Pull request ready]
-    VERIFY -->|failed| RETRY[Retry with preserved context]
-    RETRY --> EXEC
-    PR --> LINEAR[Linear updated]
-    PR --> WA[WhatsApp notification]
+flowchart TB
+    START[WhatsApp request] --> CONFIRM[Confirm task creation]
+    CONFIRM --> PLAN[Review planning outcome]
+    PLAN -->|Start implementation| EXEC[Run on configured worker]
+    EXEC --> PR[Open or identify evidence PR]
+    PR --> VERIFY[Check completion contract]
+    VERIFY -->|Accepted| CHECKS[Inspect PR diff and checks]
+    VERIFY -->|Missing evidence| POLICY{Attempts remaining?}
+    POLICY -->|Yes| EXEC
+    POLICY -->|No| FAILED[Report task failure]
+    VERIFY -->|Runtime hard error| FAILED
 ```
 
-### Code Execution Guarantees
+### What the checks prove
 
-- **Local worker execution**: the coding agent runs on your machine under your AI subscription.
-- **Container isolation**: each task has its own checkout, credentials, and restricted runtime.
-- **Design review**: code tasks default to planning before implementation.
-- **Independent verification**: the worker does not approve its own work.
-- **Retry and remediation**: failed completion checks preserve context and resume rather than dropping work.
-- **GitHub feedback loop**: PR comments can create follow-up tasks with full branch context.
+- The [completion verifier](workers/orchestrator/src/services/completion-verifier.ts) checks structured output against the task's contract. Review the diff and GitHub checks to evaluate the change.
+- When configured and eligible, a separate compliance audit can inspect the execution transcript after task finalization. The audit is supplementary.
+- The worker keeps the workspace local. Remote model calls may transmit code context, and compliance can send transcript context. Review provider data handling before running sensitive tasks.
+
+### Inspect a public example
+
+[PR #2558](https://github.com/pbuchman/intexuraos/pull/2558/files) shows a calendar-delivery recovery change with a regression test. Compare the diff with the [PR checks](https://github.com/pbuchman/intexuraos/pull/2558/checks) and the [main CI run](https://github.com/pbuchman/intexuraos/actions/runs/48108468796). The example illustrates what reviewers can inspect in GitHub regardless of how work was submitted.
 
 ## Multi-Model Research Council
 
@@ -218,16 +218,16 @@ flowchart LR
 
 The system can only delegate work safely because the engineering discipline is strict.
 
-| Discipline                 | How it is enforced                                                                                                 |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| **95% coverage gate**      | CI enforces at least 95% line, branch, function, and statement coverage.                                           |
-| **Strict TypeScript**      | `noUncheckedIndexedAccess`, exact optional properties, explicit booleans, and typed results.                       |
-| **Prompt versioning**      | LLM prompts are `PromptBuilder` objects with semver versions and CI-enforced bump checks.                          |
-| **Cross-LLM verification** | The writer and verifier are different providers for high-stakes code workflows.                                    |
-| **Service ownership**      | Apps own their Firestore collections and communicate through typed internal HTTP clients.                          |
-| **Infrastructure as code** | Terraform owns persistent infrastructure; no manual cloud console changes.                                         |
-| **Usage visibility**       | LLM usage is tracked by model, provider, prompt type, call source, and correlation metadata.                       |
-| **CI gates**               | Verification scripts cover package exports, boundaries, env wiring, prompt versions, logging, contracts, and more. |
+| Discipline                 | How it is enforced                                                                                                  |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| **95% coverage gate**      | CI enforces a global 95% threshold for lines, branches, functions, and statements in the configured coverage scope. |
+| **Strict TypeScript**      | `noUncheckedIndexedAccess`, exact optional properties, explicit booleans, and typed results.                        |
+| **Prompt versioning**      | LLM prompts are `PromptBuilder` objects with semver versions and CI-enforced bump checks.                           |
+| **Separated verification** | Agent output is checked against deterministic contracts. Configured transcript audits are separate.                 |
+| **Service ownership**      | Apps own their Firestore collections and communicate through typed internal HTTP clients.                           |
+| **Infrastructure as code** | Terraform owns persistent infrastructure; no manual cloud console changes.                                          |
+| **Usage visibility**       | LLM usage is tracked by model, provider, prompt type, call source, and correlation metadata.                        |
+| **CI gates**               | Verification scripts cover package exports, boundaries, env wiring, prompt versions, logging, contracts, and more.  |
 
 ### Architecture At A Glance
 
@@ -235,7 +235,7 @@ The system can only delegate work safely because the engineering discipline is s
 | ------------------ | ---------------------------------------------------------------------------- |
 | **Runtime**        | Node.js, TypeScript strict mode                                              |
 | **Web**            | React, Vite, TailwindCSS                                                     |
-| **Services**       | Fastify apps on the dedicated Home PROD PM2 runtime                          |
+| **Services**       | Fastify apps supervised by PM2                                               |
 | **Workers**        | Cloud Functions and VM-hosted orchestrator                                   |
 | **Data**           | Firestore, Google Cloud Storage                                              |
 | **Messaging**      | Cloud Pub/Sub                                                                |
@@ -287,23 +287,9 @@ pnpm install --frozen-lockfile
 pnpm run ci:tracked
 ```
 
-> **Note:** Full setup requires Google Cloud credentials and external service accounts such as Auth0, WhatsApp Business, Linear, and provider API keys.
+The badge above follows only the CI workflow. Check the [separate E2E workflow](https://github.com/pbuchman/intexuraos/actions/workflows/e2e.yml?query=branch%3Amain) for integration tests that use emulators and a mocked agent.
 
-```bash
-# Runtime prerequisites: Node.js 22+, pnpm 10.29.3, Docker
-pnpm install
-cp .envrc.local.example .envrc.local
-direnv allow
-pnpm run dev
-```
-
-| Service               | URL                        |
-| --------------------- | -------------------------- |
-| Web App               | http://localhost:3000      |
-| API Docs              | http://localhost:8115/docs |
-| Firestore Emulator UI | http://localhost:8100      |
-
-Full setup: **[Development Setup Guide](docs/setup/05-local-dev-with-gcp-deps.md)**
+To run the connected application stack, follow the **[Development Setup Guide](docs/setup/05-local-dev-with-gcp-deps.md)**. It covers external services, credentials, isolated process names, and starting Vite separately. Startup can change shared data or send messages.
 
 ---
 
@@ -358,7 +344,7 @@ IntexuraOS is designed for individual power users who want depth in one workflow
 - **No recurring calendar creation**: calendar event creation handles single instances; Message Digests and calendar lookahead have their own schedules.
 - **Two worker machines**: one primary and one fallback coding worker.
 - **Optional OpenRouter key**: your own key is validated before storage; platform access supplies a fallback.
-- **Design review before code execution**: a deliberate quality gate, not an optimization to remove.
+- **Plan-first code review**: the planning path pauses before implementation. Explicit execution mode is available when a separate design is not needed.
 
 </details>
 
