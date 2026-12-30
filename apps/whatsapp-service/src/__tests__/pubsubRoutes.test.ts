@@ -5125,37 +5125,43 @@ describe('Pub/Sub Routes', () => {
         expect(whatsappCloudApi.getSentMessages()).toHaveLength(0);
       });
 
-      it('recovers a committed reservation after losing its acknowledgement', async () => {
-        const reserve =
-          outboundMessageRepository.reserveIdempotentDelivery.bind(outboundMessageRepository);
-        vi.spyOn(outboundMessageRepository, 'reserveIdempotentDelivery').mockImplementationOnce(
-          async (input) => {
-            await reserve(input);
-            throw new Error('lost acknowledgement');
-          }
-        );
-        vi.useFakeTimers({ toFake: ['Date'] });
-        try {
-          expect(await deliver()).toBe(503);
-          expect(await deliver()).toBe(503);
-          expect(eventPublisher.getIntexMessageIngestEvents()).toHaveLength(0);
-          vi.advanceTimersByTime(20 * 60 * 1000);
-          expect(await deliver()).toBe(200);
-          expect(await deliver()).toBe(200);
-          expect(messageRepository.getMessageSync('stored-audio-1')?.transcription?.text).toBe(
-            transcript
+      it.each([{ seconds: [0, 0, 1200, 1200] }, { seconds: [0, 10, 30, 70, 150] }])(
+        'recovers a lost reservation acknowledgement at $seconds seconds',
+        async ({ seconds }) => {
+          const reserve =
+            outboundMessageRepository.reserveIdempotentDelivery.bind(outboundMessageRepository);
+          vi.spyOn(outboundMessageRepository, 'reserveIdempotentDelivery').mockImplementationOnce(
+            async (input) => {
+              await reserve(input);
+              throw new Error('lost acknowledgement');
+            }
           );
-          expect(eventPublisher.getIntexMessageIngestEvents().map((event) => event.text)).toEqual([
-            transcript,
-          ]);
-          expect(whatsappCloudApi.getSentMessages().map((part) => part.message)).toEqual([
-            'Transcription:\n' + transcript.slice(0, 4081),
-            transcript.slice(4081),
-          ]);
-        } finally {
-          vi.useRealTimers();
+          vi.useFakeTimers({ toFake: ['Date'] });
+          try {
+            const start = Date.now();
+            for (const second of seconds) {
+              vi.setSystemTime(start + second * 1000);
+              expect(await deliver()).toBe(second < 30 ? 503 : 200);
+              if (second < 30) {
+                expect(eventPublisher.getIntexMessageIngestEvents()).toHaveLength(0);
+                expect(whatsappCloudApi.getSentMessages()).toHaveLength(0);
+              }
+            }
+            expect(messageRepository.getMessageSync('stored-audio-1')?.transcription?.text).toBe(
+              transcript
+            );
+            expect(eventPublisher.getIntexMessageIngestEvents().map((event) => event.text)).toEqual(
+              [transcript]
+            );
+            expect(whatsappCloudApi.getSentMessages().map((part) => part.message)).toEqual([
+              'Transcription:\n' + transcript.slice(0, 4081),
+              transcript.slice(4081),
+            ]);
+          } finally {
+            vi.useRealTimers();
+          }
         }
-      });
+      );
 
       it('retries only the exact receipt transaction after losing a commit acknowledgement', async () => {
         const complete =

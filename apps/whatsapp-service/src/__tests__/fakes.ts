@@ -20,7 +20,10 @@ import type {
   LLMError,
 } from '@intexuraos/llm-factory';
 import { normalizePhoneNumber } from '../routes/shared.js';
-import { canRetryOutboundDelivery } from '../domain/whatsapp/utils/outboundDeliveryRetry.js';
+import {
+  canRetryOutboundDelivery,
+  TRANSCRIPTION_PREPARATION_LEASE_MS,
+} from '../domain/whatsapp/utils/outboundDeliveryRetry.js';
 import type {
   AudioStoredEvent,
   ConversationAssistantContextAttachmentPreparationRequestedEvent,
@@ -4416,7 +4419,8 @@ export class FakeOutboundMessageRepository implements OutboundMessageRepository 
         existing.state === 'retry_ready' ||
         (existing.state === 'preparing' &&
           input.prepareBeforeSend === true &&
-          Date.parse(input.now) - Date.parse(existing.updatedAt) >= 15 * 60 * 1000)
+          Date.parse(input.now) - Date.parse(existing.updatedAt) >=
+            TRANSCRIPTION_PREPARATION_LEASE_MS)
       ) {
         this.idempotentDeliveries.set(input.idempotencyKey, {
           payloadDigest: existing.payloadDigest,

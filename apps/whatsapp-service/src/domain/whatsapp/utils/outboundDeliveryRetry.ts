@@ -6,6 +6,9 @@ const RETRYABLE_PRE_PROVIDER_FAILURES = new Set([
   'DELIVERY_AUTHORIZATION_UNAVAILABLE',
 ]);
 
+// Reclaim before Pub/Sub exhausts five attempts, even with four 10-second backoffs.
+export const TRANSCRIPTION_PREPARATION_LEASE_MS = 30_000;
+
 export const TRANSCRIPTION_PREPARATION_FAILED = 'TRANSCRIPTION_PREPARATION_FAILED';
 
 export function canRetryOutboundDelivery(idempotencyKey: string, failureCode: string): boolean {

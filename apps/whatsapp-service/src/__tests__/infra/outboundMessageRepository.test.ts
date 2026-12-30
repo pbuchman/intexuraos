@@ -330,13 +330,16 @@ describe('outboundMessageRepository', () => {
         expiresAt: 1800000000,
         prepareBeforeSend: true,
       };
-      const later = '2026-07-20T10:15:00.000Z';
+      const later = '2026-07-20T10:00:30.000Z';
       const acquired = { ok: true, disposition: 'acquired' };
       expect(await repository.reserveIdempotentDelivery(claim)).toEqual(acquired);
       expect(await repository.getIdempotentDeliveryState(claim)).toEqual(ok({ status: 'pending' }));
       expect(await repository.reserveIdempotentDelivery(claim)).toMatchObject({
         disposition: 'duplicate_in_flight',
       });
+      expect(
+        await repository.reserveIdempotentDelivery({ ...claim, now: '2026-07-20T10:00:29.999Z' })
+      ).toMatchObject({ disposition: 'duplicate_in_flight' });
       expect(await repository.reserveIdempotentDelivery({ ...claim, now: later })).toEqual(
         acquired
       );

@@ -13,7 +13,10 @@ import type {
   IdempotentDeliveryReserveResult,
 } from '../../domain/whatsapp/ports/outboundMessageRepository.js';
 import type { WhatsAppError } from '../../domain/whatsapp/ports/repositories.js';
-import { canRetryOutboundDelivery } from '../../domain/whatsapp/utils/outboundDeliveryRetry.js';
+import {
+  canRetryOutboundDelivery,
+  TRANSCRIPTION_PREPARATION_LEASE_MS,
+} from '../../domain/whatsapp/utils/outboundDeliveryRetry.js';
 
 const COLLECTION_NAME = 'whatsapp_outbound_messages';
 export const OUTBOUND_DELIVERY_RECEIPTS_COLLECTION = 'whatsapp_outbound_delivery_receipts';
@@ -192,7 +195,11 @@ export function createOutboundMessageRepository(): OutboundMessageRepository {
               existing.state === 'retry_ready' ||
               (existing.state === 'preparing' &&
                 input.prepareBeforeSend === true &&
-                isPastSendingRecoveryDeadline(existing.updatedAt, input.now))
+                isPastRecoveryDeadline(
+                  existing.updatedAt,
+                  input.now,
+                  TRANSCRIPTION_PREPARATION_LEASE_MS
+                ))
             ) {
               transaction.set(ref, {
                 ...existing,
@@ -203,7 +210,7 @@ export function createOutboundMessageRepository(): OutboundMessageRepository {
             }
             if (
               existing.state === 'sending' &&
-              isPastSendingRecoveryDeadline(existing.updatedAt, input.now)
+              isPastRecoveryDeadline(existing.updatedAt, input.now, SENDING_RECOVERY_DEADLINE_MS)
             ) {
               const ambiguous: OutboundDeliveryReceipt = {
                 ...existing,
@@ -623,13 +630,11 @@ function isIsoTimestamp(value: string): boolean {
   return Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
 }
 
-function isPastSendingRecoveryDeadline(updatedAt: string, now: string): boolean {
+function isPastRecoveryDeadline(updatedAt: string, now: string, deadlineMs: number): boolean {
   const updatedAtMs = Date.parse(updatedAt);
   const nowMs = Date.parse(now);
   return (
-    Number.isFinite(updatedAtMs) &&
-    Number.isFinite(nowMs) &&
-    nowMs - updatedAtMs >= SENDING_RECOVERY_DEADLINE_MS
+    Number.isFinite(updatedAtMs) && Number.isFinite(nowMs) && nowMs - updatedAtMs >= deadlineMs
   );
 }
 
