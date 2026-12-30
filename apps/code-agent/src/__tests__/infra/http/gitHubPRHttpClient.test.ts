@@ -638,6 +638,19 @@ describe('GitHubPRHttpClient', () => {
   });
 
   describe('getPullRequestDetails', () => {
+    it('returns the merge time from the same GitHub response as the PR identity', async () => {
+      const mergedAt = '2026-07-01T10:00:00Z';
+      nock('https://api.github.com')
+        .get('/repos/owner/repo/pulls/42')
+        .reply(200, {
+          number: 42, title: 'Fix', state: 'closed', merged_at: mergedAt,
+          user: { login: 'alice' }, base: { ref: 'development' },
+          head: { ref: 'fix', sha: 'abc' }, created_at: '2026-06-30T12:00:00Z',
+        });
+      const result = await client.getPullRequestDetails('test-token', 'owner', 'repo', 42);
+      expect(result).toMatchObject({ ok: true, value: { mergedAt: new Date(mergedAt) } });
+    });
+
     it('returns mergeability, author, branches, and body on success', async () => {
       nock('https://api.github.com')
         .get('/repos/owner/repo/pulls/42')

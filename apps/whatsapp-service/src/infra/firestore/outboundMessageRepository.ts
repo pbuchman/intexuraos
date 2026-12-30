@@ -13,6 +13,10 @@ import type {
   IdempotentDeliveryReserveResult,
 } from '../../domain/whatsapp/ports/outboundMessageRepository.js';
 import type { WhatsAppError } from '../../domain/whatsapp/ports/repositories.js';
+import {
+  canRetryOutboundDelivery,
+  TRANSCRIPTION_PREPARATION_LEASE_MS,
+} from '../../domain/whatsapp/utils/outboundDeliveryRetry.js';
 
 const COLLECTION_NAME = 'whatsapp_outbound_messages';
 export const OUTBOUND_DELIVERY_RECEIPTS_COLLECTION = 'whatsapp_outbound_delivery_receipts';
@@ -22,13 +26,6 @@ const SENDING_RECOVERY_DEADLINE_MS = 15 * 60 * 1000;
 const SAFE_IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u;
 const SHA_256_PATTERN = /^[0-9a-f]{64}$/u;
 const FAILURE_CODE_PATTERN = /^[A-Z][A-Z0-9_]{0,127}$/u;
-const RETRYABLE_PRE_PROVIDER_FAILURES = new Set([
-  'MAPPING_MISSING',
-  'DISCONNECTED',
-  'DELIVERY_DISABLED',
-  'PROVIDER_REJECTED',
-  'DELIVERY_AUTHORIZATION_UNAVAILABLE',
-]);
 
 type LegacyOutboundDeliveryReceipt =
   | Readonly<{
@@ -57,7 +54,7 @@ type UserBoundOutboundDeliveryReceipt =
       idempotencyKeyDigest: string;
       userIdDigest: string;
       payloadDigest: string;
-      state: 'sending' | 'retry_ready' | 'ambiguous';
+      state: 'preparing' | 'sending' | 'retry_ready' | 'ambiguous';
       createdAt: string;
       updatedAt: string;
       expiresAt: number;
@@ -171,7 +168,11 @@ export function createOutboundMessageRepository(): OutboundMessageRepository {
     },
 
     async reserveIdempotentDelivery(input): Promise<IdempotentDeliveryReserveResult> {
-      if (!isValidReservationInput(input)) return { ok: false, code: 'INVALID_INPUT' };
+      if (
+        !isValidReservationInput(input) ||
+        (input.prepareBeforeSend === true && input.userId === undefined)
+      )
+        return { ok: false, code: 'INVALID_INPUT' };
       const idempotencyKeyDigest = sha256(input.idempotencyKey);
       const ref = db.collection(OUTBOUND_DELIVERY_RECEIPTS_COLLECTION).doc(idempotencyKeyDigest);
       try {
@@ -190,17 +191,26 @@ export function createOutboundMessageRepository(): OutboundMessageRepository {
                 ok: false as const,
                 code: 'CORRELATED_REPLAY_CONFLICT' as const,
               };
-            if (existing.state === 'retry_ready') {
+            if (
+              existing.state === 'retry_ready' ||
+              (existing.state === 'preparing' &&
+                input.prepareBeforeSend === true &&
+                isPastRecoveryDeadline(
+                  existing.updatedAt,
+                  input.now,
+                  TRANSCRIPTION_PREPARATION_LEASE_MS
+                ))
+            ) {
               transaction.set(ref, {
                 ...existing,
-                state: 'sending',
+                state: input.prepareBeforeSend === true ? 'preparing' : 'sending',
                 updatedAt: input.now,
               });
               return { ok: true as const, disposition: 'acquired' as const };
             }
             if (
               existing.state === 'sending' &&
-              isPastSendingRecoveryDeadline(existing.updatedAt, input.now)
+              isPastRecoveryDeadline(existing.updatedAt, input.now, SENDING_RECOVERY_DEADLINE_MS)
             ) {
               const ambiguous: OutboundDeliveryReceipt = {
                 ...existing,
@@ -241,7 +251,7 @@ export function createOutboundMessageRepository(): OutboundMessageRepository {
                   idempotencyKeyDigest,
                   userIdDigest: sha256(input.userId),
                   payloadDigest: input.payloadDigest,
-                  state: 'sending',
+                  state: input.prepareBeforeSend === true ? 'preparing' : 'sending',
                   createdAt: input.now,
                   updatedAt: input.now,
                   expiresAt: input.expiresAt,
@@ -249,6 +259,32 @@ export function createOutboundMessageRepository(): OutboundMessageRepository {
           transaction.set(ref, receipt);
           return { ok: true as const, disposition: 'acquired' as const };
         });
+      } catch {
+        return { ok: false, code: 'PERSISTENCE_ERROR' };
+      }
+    },
+
+    async startPreparedDelivery(input): Promise<IdempotentDeliveryMutationResult> {
+      const digest = sha256(input.idempotencyKey);
+      const ref = db.collection(OUTBOUND_DELIVERY_RECEIPTS_COLLECTION).doc(digest);
+      try {
+        return await db.runTransaction(
+          async (transaction): Promise<IdempotentDeliveryMutationResult> => {
+            const receipt = parseDeliveryReceipt((await transaction.get(ref)).data());
+            // Reclaim advances updatedAt by at least one lease period, fencing stale workers.
+            if (
+              receipt?.state !== 'preparing' ||
+              receipt.updatedAt !== input.claimedAt ||
+              receipt.idempotencyKeyDigest !== digest ||
+              receipt.userIdDigest !== sha256(input.userId) ||
+              receipt.payloadDigest !== input.payloadDigest ||
+              !isIsoTimestamp(input.now)
+            )
+              return { ok: false, code: 'INVALID_STATE' };
+            transaction.set(ref, { ...receipt, state: 'sending', updatedAt: input.now });
+            return { ok: true, disposition: 'applied' };
+          }
+        );
       } catch {
         return { ok: false, code: 'PERSISTENCE_ERROR' };
       }
@@ -326,6 +362,7 @@ export function createOutboundMessageRepository(): OutboundMessageRepository {
               code: 'CORRELATED_REPLAY_CONFLICT' as const,
             };
           if (
+            existing.state === 'preparing' ||
             existing.state === 'retry_ready' ||
             existing.state === 'sent' ||
             existing.state === 'failed'
@@ -370,6 +407,9 @@ export function createOutboundMessageRepository(): OutboundMessageRepository {
           }
           if (
             existing.version !== 2 ||
+            (existing.state === 'preparing'
+              ? existing.updatedAt !== input.claimedAt
+              : input.claimedAt !== undefined) ||
             existing.state === 'retry_ready' ||
             existing.state === 'sent' ||
             existing.state === 'ambiguous'
@@ -424,7 +464,7 @@ export function createOutboundMessageRepository(): OutboundMessageRepository {
           }
           if (
             existing.state !== 'failed' ||
-            !RETRYABLE_PRE_PROVIDER_FAILURES.has(existing.failureCode)
+            !canRetryOutboundDelivery(input.idempotencyKey, existing.failureCode)
           ) {
             return { ok: false as const, code: 'INVALID_STATE' as const };
           }
@@ -468,6 +508,7 @@ export function createOutboundMessageRepository(): OutboundMessageRepository {
           return ok({ status: 'missing' as const });
         }
         switch (receipt.state) {
+          case 'preparing':
           case 'sending':
           case 'retry_ready':
             return ok({ status: 'pending' as const });
@@ -532,12 +573,13 @@ function parseDeliveryReceipt(value: unknown): OutboundDeliveryReceipt | null {
   const state = record['state'];
   if (
     (version !== 1 && version !== 2) ||
-    (state !== 'sending' &&
+    (state !== 'preparing' &&
+      state !== 'sending' &&
       state !== 'retry_ready' &&
       state !== 'sent' &&
       state !== 'ambiguous' &&
       state !== 'failed') ||
-    (version === 1 && (state === 'retry_ready' || state === 'failed'))
+    (version === 1 && (state === 'preparing' || state === 'retry_ready' || state === 'failed'))
   ) {
     return null;
   }
@@ -588,13 +630,11 @@ function isIsoTimestamp(value: string): boolean {
   return Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
 }
 
-function isPastSendingRecoveryDeadline(updatedAt: string, now: string): boolean {
+function isPastRecoveryDeadline(updatedAt: string, now: string, deadlineMs: number): boolean {
   const updatedAtMs = Date.parse(updatedAt);
   const nowMs = Date.parse(now);
   return (
-    Number.isFinite(updatedAtMs) &&
-    Number.isFinite(nowMs) &&
-    nowMs - updatedAtMs >= SENDING_RECOVERY_DEADLINE_MS
+    Number.isFinite(updatedAtMs) && Number.isFinite(nowMs) && nowMs - updatedAtMs >= deadlineMs
   );
 }
 

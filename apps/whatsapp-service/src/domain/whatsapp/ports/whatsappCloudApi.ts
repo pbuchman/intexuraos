@@ -22,6 +22,11 @@ export interface SendMessageResult {
   messageId: string;
 }
 
+export interface SendMessageError extends WhatsAppError {
+  providerCode?: number;
+  transportFailure?: 'timeout' | 'transport_error';
+}
+
 /**
  * Port for WhatsApp Cloud API operations.
  */
@@ -53,7 +58,7 @@ export interface WhatsAppCloudApiPort {
     recipientPhone: string,
     message: string,
     replyToMessageId?: string
-  ): Promise<Result<SendMessageResult, WhatsAppError>>;
+  ): Promise<Result<SendMessageResult, SendMessageError>>;
 
   /**
    * Mark a message as read. This displays two blue check marks on the message.

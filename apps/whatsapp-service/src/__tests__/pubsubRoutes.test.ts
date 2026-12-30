@@ -2,6 +2,7 @@
  * Tests for Pub/Sub push subscription routes.
  * POST /internal/whatsapp/pubsub/send-message
  */
+import nock from 'nock';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { err, ok } from '@intexuraos/common-core';
 import type { FastifyInstance } from 'fastify';
@@ -15,6 +16,7 @@ import {
 } from '@intexuraos/whatsapp-pubsub-client';
 import { buildServer } from '../server.js';
 import { getServices, resetServices, setServices } from '../services.js';
+import { WhatsAppCloudApiAdapter } from '../infra/whatsapp/cloudApiAdapter.js';
 import {
   FakeEventPublisher,
   FakeConversationAssistantContextAttachmentDeltaBuilder,
@@ -4668,6 +4670,555 @@ describe('Pub/Sub Routes', () => {
       expect(whatsappCloudApi.getSentMessages()).toHaveLength(0);
     });
 
+    describe('transcription replies through the Cloud API', () => {
+      interface TextRequest {
+        to: string;
+        text: { body: string };
+        context: { message_id: string };
+      }
+
+      beforeEach(() => {
+        setStoredAudioMessage();
+        setServices({
+          ...getServices(),
+          whatsappCloudApi: new WhatsAppCloudApiAdapter('synthetic-access-token'),
+        });
+      });
+
+      afterEach(() => {
+        nock.cleanAll();
+        vi.restoreAllMocks();
+      });
+
+      async function completeTranscript(
+        transcript: string,
+        expectedParts: number,
+        failure?: 'rejected' | 'missing ID' | 'provider 5xx' | 'network failure'
+      ): Promise<TextRequest[]> {
+        const requests: TextRequest[] = [];
+        const graph = nock('https://graph.facebook.com');
+        const path = '/v22.0/123456789012345/messages';
+        for (let index = 1; index <= expectedParts; index++) {
+          let length = 0;
+          const post = graph.post(path, (payload: TextRequest | { status: string }) => {
+            if (!('text' in payload)) return false;
+            length = payload.text.body.length;
+            requests.push(payload);
+            return true;
+          });
+          if (index === 2 && failure !== undefined) {
+            switch (failure) {
+              case 'rejected':
+                post.reply(400, { error: { code: 131009, message: 'PRIVATE_GRAPH_RESPONSE' } });
+                break;
+              case 'missing ID':
+                post.reply(200, {});
+                break;
+              case 'provider 5xx':
+                post.reply(503, 'PRIVATE_RESPONSE');
+                break;
+              case 'network failure':
+                post.replyWithError('PRIVATE_TRANSPORT_ERROR');
+                break;
+            }
+          } else {
+            post.reply(
+              (): nock.ReplyFnResult =>
+                length > 4096
+                  ? [400, { error: { code: 131009, message: 'Test message exceeds the limit' } }]
+                  : [200, { messages: [{ id: `wamid.part.${String(index)}` }] }]
+            );
+          }
+        }
+        if (expectedParts > 0)
+          graph
+            .post(path, (body: { status?: string }) => body.status === 'read')
+            .reply(200, { success: true });
+        const body = createPubSubBody({
+          type: 'srt.transcription.completed',
+          userId: 'user-audio',
+          messageId: 'stored-audio-1',
+          jobId: 'job-123',
+          status: 'completed',
+          transcript,
+          timestamp: '2026-12-27T11:53:00.000Z',
+        });
+        const response = await app.inject({
+          method: 'POST',
+          url: '/internal/whatsapp/pubsub/transcription-completed',
+          headers: { 'x-internal-auth': INTERNAL_AUTH_TOKEN },
+          payload: body,
+        });
+        expect(response.statusCode).toBe(200);
+        expect(eventPublisher.getIntexMessageIngestEvents().map((event) => event.text)).toEqual([
+          transcript,
+        ]);
+        expect(messageRepository.getMessageSync('stored-audio-1')?.transcription?.text).toBe(
+          transcript
+        );
+        // On the affected release show the exact rejected length, even when the
+        // handler acknowledges the push and never makes the expected second POST.
+        expect(
+          requests.map((request) => request.text.body.length).filter((size) => size > 4096)
+        ).toEqual([]);
+        graph.done();
+        return requests;
+      }
+
+      it.each([
+        { name: 'the 7079-character incident', text: 'ą'.repeat(7079), sizes: [4096, 2998] },
+        { name: 'an exact fit', text: 'a'.repeat(4081), sizes: [4096] },
+        { name: 'one extra character', text: 'a'.repeat(4082), sizes: [4096, 1] },
+        { name: 'an emoji at the boundary', text: 'a'.repeat(4080) + '👩‍💻!', sizes: [4095, 6] },
+        {
+          name: 'a single grapheme larger than the limit',
+          text: 'a'.repeat(4081) + 'x' + '\u0301'.repeat(4094) + '\u{E0100}\u0301',
+          sizes: [4096, 4095, 3],
+        },
+        {
+          name: 'an oversized grapheme with a complete surrogate pair at the limit',
+          text: 'a'.repeat(4081) + 'x' + '\u0301'.repeat(4093) + '\u{E0100}\u0301',
+          sizes: [4096, 4096, 1],
+        },
+        {
+          name: 'an oversized grapheme with a combining mark at the limit',
+          text: 'a'.repeat(4081) + 'x' + '\u0301'.repeat(4096),
+          sizes: [4096, 4096, 1],
+        },
+      ])('delivers and correlates every part for $name', async ({ text, sizes }) => {
+        const requests = await completeTranscript(text, sizes.length);
+        expect(requests.map((request) => request.text.body.length)).toEqual(sizes);
+        expect(requests.map((request) => request.text.body).join('')).toBe(
+          `Transcription:\n${text}`
+        );
+        for (const request of requests) {
+          expect(request.to).toBe('15551234567');
+          expect(request.context.message_id).toBe('wamid.voice.1');
+        }
+        expect(outboundMessageRepository.getMessages()).toEqual(
+          requests.map((request, index) => ({
+            wamid: `wamid.part.${String(index + 1)}`,
+            correlationId: 'transcription:stored-audio-1:job-123',
+            userId: 'user-audio',
+            messageText: request.text.body,
+            sentAt: expect.any(String),
+            expiresAt: expect.any(Number),
+          }))
+        );
+      });
+
+      it('stops after a rejected part and logs one actionable, payload-free failure', async () => {
+        const info = vi.spyOn(app.log, 'info');
+        const error = vi.spyOn(app.log, 'error');
+        const requests = await completeTranscript('x'.repeat(9000), 2, 'rejected');
+        expect(requests).toHaveLength(2);
+        expect(outboundMessageRepository.getMessages().map((part) => part.wamid)).toEqual([
+          'wamid.part.1',
+        ]);
+        expect(error).toHaveBeenCalledTimes(1);
+        expect(error).toHaveBeenCalledWith(
+          {
+            _sentryTags: {
+              'whatsapp.operation': 'send_transcription_reply',
+              'whatsapp.disposition': 'rejected',
+              'whatsapp.part': '2',
+              'whatsapp.part_count': '3',
+              'whatsapp.part_length': '4096',
+              'whatsapp.message_length': '9015',
+              'whatsapp.http_status': '400',
+              'whatsapp.provider_code': '131009',
+              'whatsapp.attempt_count': '1',
+              'whatsapp.attempt_1': expect.stringMatching(/^http_error;duration_ms=\d+$/u),
+            },
+          },
+          'Failed to send transcription reply'
+        );
+        expect(JSON.stringify(error.mock.calls)).not.toContain('PRIVATE_GRAPH_RESPONSE');
+        expect(info).toHaveBeenCalledWith(
+          expect.objectContaining({ bodyPreview: '' }),
+          'Received request to /internal/whatsapp/pubsub/transcription-completed'
+        );
+      });
+
+      it.each([
+        { name: 'missing ID', outcome: 'invalid_ack' },
+        { name: 'provider 5xx', outcome: 'http_error' },
+        { name: 'network failure', outcome: 'transport_error' },
+      ] as const)('does not replay an ambiguous POST after $name', async ({ name, outcome }) => {
+        const error = vi.spyOn(app.log, 'error');
+        const requests = await completeTranscript('x'.repeat(9000), 2, name);
+
+        expect(requests).toHaveLength(2);
+        expect(outboundMessageRepository.getMessages()).toHaveLength(1);
+        expect(error).toHaveBeenCalledWith(
+          {
+            _sentryTags: expect.objectContaining({
+              'whatsapp.part': '2',
+              'whatsapp.disposition': 'ambiguous',
+              'whatsapp.attempt_1': expect.stringContaining(outcome),
+            }),
+          },
+          'Failed to send transcription reply'
+        );
+        expect(JSON.stringify(error.mock.calls)).not.toContain('PRIVATE_');
+      });
+
+      it('stops without resending when provider acceptance cannot be persisted', async () => {
+        outboundMessageRepository.setFailIdempotentCompletion(true);
+        const ambiguous = vi.spyOn(outboundMessageRepository, 'markIdempotentDeliveryAmbiguous');
+        const first = await completeTranscript('x'.repeat(7079), 1);
+        expect(first).toHaveLength(1);
+        expect(ambiguous).toHaveBeenCalledTimes(1);
+        expect(await completeTranscript('x'.repeat(7079), 0)).toHaveLength(0);
+        expect(outboundMessageRepository.getMessages()).toHaveLength(0);
+      });
+    });
+
+    describe('transcription redelivery', () => {
+      const transcript = 'x'.repeat(7079);
+      beforeEach(() => {
+        setStoredAudioMessage();
+      });
+
+      afterEach(() => {
+        vi.restoreAllMocks();
+      });
+
+      async function deliver(text = transcript, jobId = 'job-123'): Promise<number> {
+        const response = await app.inject({
+          method: 'POST',
+          url: '/internal/whatsapp/pubsub/transcription-completed',
+          headers: { 'x-internal-auth': INTERNAL_AUTH_TOKEN },
+          payload: createPubSubBody({
+            type: 'srt.transcription.completed',
+            userId: 'user-audio',
+            messageId: 'stored-audio-1',
+            jobId,
+            status: 'completed',
+            transcript: text,
+            timestamp: '2026-12-27T11:53:00.000Z',
+          }),
+        });
+        return response.statusCode;
+      }
+
+      it('binds receipts to the job and entire payload, including later parts', async () => {
+        const reserve = vi.spyOn(outboundMessageRepository, 'reserveIdempotentDelivery');
+        expect(await deliver()).toBe(200);
+        expect(await deliver()).toBe(200);
+        expect(await deliver(transcript + 'changed tail')).toBe(200);
+        expect(whatsappCloudApi.getSentMessages()).toHaveLength(2);
+        expect(whatsappCloudApi.getMarkedAsReadWithTypingMessages()).toHaveLength(1);
+        expect(eventPublisher.getIntexMessageIngestEvents()).toHaveLength(1);
+        expect(messageRepository.getMessageSync('stored-audio-1')?.transcription?.text).toBe(
+          transcript
+        );
+        const keys = reserve.mock.calls.map(([reservation]) => reservation.idempotencyKey);
+        expect(keys).toEqual([keys[0], keys[1], keys[0], keys[1], keys[0]]);
+        expect(keys[0]).not.toBe(keys[1]);
+        expect(JSON.stringify(reserve.mock.calls)).not.toContain('x'.repeat(10));
+        expect(await deliver(transcript, 'a-different-job')).toBe(200);
+        expect(whatsappCloudApi.getSentMessages()).toHaveLength(4);
+        expect(eventPublisher.getIntexMessageIngestEvents()).toHaveLength(2);
+      });
+
+      it('stops a concurrent redelivery while the original POST is in flight', async () => {
+        let started!: () => void;
+        const entered = new Promise<void>((resolve) => {
+          started = resolve;
+        });
+        let release!: () => void;
+        const waiting = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const send = whatsappCloudApi.sendMessage.bind(whatsappCloudApi);
+        vi.spyOn(whatsappCloudApi, 'sendMessage').mockImplementationOnce(async (...args) => {
+          started();
+          await waiting;
+          return await send(...args);
+        });
+        const first = deliver();
+        await entered;
+        try {
+          expect(await deliver()).toBe(503);
+          expect(whatsappCloudApi.getSentMessages()).toHaveLength(0);
+        } finally {
+          release();
+          await first;
+        }
+        expect(await first).toBe(200);
+        expect(whatsappCloudApi.getSentMessages()).toHaveLength(2);
+        expect(eventPublisher.getIntexMessageIngestEvents()).toHaveLength(1);
+      });
+
+      it('yields before the 120s Pub/Sub deadline and resumes at the first unsent part', async () => {
+        let now = Date.now();
+        vi.spyOn(Date, 'now').mockImplementation(() => now);
+        const send = whatsappCloudApi.sendMessage.bind(whatsappCloudApi);
+        vi.spyOn(whatsappCloudApi, 'sendMessage').mockImplementationOnce(async (...args) => {
+          now += 90_000;
+          return await send(...args);
+        });
+        expect(await deliver()).toBe(503);
+        expect(whatsappCloudApi.getSentMessages()).toHaveLength(1);
+        expect(await deliver()).toBe(200);
+        expect(whatsappCloudApi.getSentMessages().map((part) => part.message.length)).toEqual([
+          4096, 2998,
+        ]);
+        expect(eventPublisher.getIntexMessageIngestEvents()).toHaveLength(1);
+      });
+
+      it.each([
+        { status: 400, expectedState: 'failed' },
+        { status: 503, expectedState: 'ambiguous' },
+      ])(
+        'does not replay a $status failure or proceed beyond it',
+        async ({ status, expectedState }) => {
+          const reserve = vi.spyOn(outboundMessageRepository, 'reserveIdempotentDelivery');
+          const send = vi
+            .spyOn(whatsappCloudApi, 'sendMessage')
+            .mockResolvedValueOnce(
+              err({ code: 'INTERNAL_ERROR', message: 'PRIVATE_REJECTION', httpStatus: status })
+            );
+          expect(await deliver()).toBe(200);
+          expect(await deliver()).toBe(200);
+          expect(send).toHaveBeenCalledTimes(1);
+          expect(eventPublisher.getIntexMessageIngestEvents()).toHaveLength(1);
+          const key = reserve.mock.calls[0]?.[0].idempotencyKey;
+          expect(
+            await outboundMessageRepository.getIdempotentDeliveryState({
+              userId: 'user-audio',
+              idempotencyKey: key ?? '',
+            })
+          ).toMatchObject({ ok: true, value: { status: expectedState } });
+        }
+      );
+
+      it('does not replay a thrown send or expose a raw transport error', async () => {
+        const error = vi.spyOn(app.log, 'error');
+        const send = vi
+          .spyOn(whatsappCloudApi, 'sendMessage')
+          .mockRejectedValueOnce(new Error('PRIVATE_TRANSPORT_ERROR'));
+        expect(await deliver()).toBe(200);
+        expect(await deliver()).toBe(200);
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(JSON.stringify(error.mock.calls)).not.toContain('PRIVATE_TRANSPORT_ERROR');
+      });
+
+      it('blocks replay and reports a lost receipt after an ambiguous send', async () => {
+        const error = vi.spyOn(app.log, 'error');
+        const send = vi
+          .spyOn(whatsappCloudApi, 'sendMessage')
+          .mockRejectedValueOnce(new Error('PRIVATE_TRANSPORT_ERROR'));
+        vi.spyOn(
+          outboundMessageRepository,
+          'markIdempotentDeliveryAmbiguous'
+        ).mockRejectedValueOnce(new Error('PRIVATE_RECEIPT_ERROR'));
+        expect(await deliver()).toBe(200);
+        expect(error).toHaveBeenCalledWith(
+          {
+            _sentryTags: expect.objectContaining({
+              'whatsapp.disposition': 'ambiguous',
+              'whatsapp.receipt_error': 'PERSISTENCE_ERROR',
+            }),
+          },
+          'Failed to send transcription reply'
+        );
+        expect(await deliver()).toBe(503);
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(JSON.stringify(error.mock.calls)).not.toContain('PRIVATE');
+      });
+
+      it('retries a failed pre-send ingest without losing the reply', async () => {
+        vi.spyOn(eventPublisher, 'publishIntexMessageIngest').mockResolvedValueOnce(
+          err({ code: 'INTERNAL_ERROR', message: 'PRIVATE_INGEST_ERROR' })
+        );
+        expect(await deliver()).toBe(500);
+        expect(whatsappCloudApi.getSentMessages()).toHaveLength(0);
+        expect(await deliver()).toBe(200);
+        expect(whatsappCloudApi.getSentMessages()).toHaveLength(2);
+        expect(eventPublisher.getIntexMessageIngestEvents()).toHaveLength(1);
+      });
+
+      it.each(['update', 'publish'])('recovers after a thrown %s before the POST', async (step) => {
+        const error = vi.spyOn(app.log, 'error');
+        const privateError = new Error('PRIVATE_PREPARATION_ERROR');
+        if (step === 'update') {
+          vi.spyOn(messageRepository, 'updateTranscription').mockRejectedValueOnce(privateError);
+        } else {
+          vi.spyOn(eventPublisher, 'publishIntexMessageIngest').mockRejectedValueOnce(privateError);
+        }
+        const authorize = vi.spyOn(outboundMessageRepository, 'authorizeIdempotentDeliveryRetry');
+        expect(await deliver()).toBe(500);
+        expect(whatsappCloudApi.getSentMessages()).toHaveLength(0);
+        expect(authorize).not.toHaveBeenCalled();
+        expect(await deliver()).toBe(200);
+        expect(authorize).toHaveBeenCalledTimes(1);
+        expect(whatsappCloudApi.getSentMessages()).toHaveLength(2);
+        expect(eventPublisher.getIntexMessageIngestEvents()).toHaveLength(1);
+        expect(JSON.stringify(error.mock.calls)).not.toContain('PRIVATE_PREPARATION_ERROR');
+      });
+
+      it('recovers after losing the acknowledgement of a stored preparation failure', async () => {
+        const error = vi.spyOn(app.log, 'error');
+        vi.spyOn(messageRepository, 'updateTranscription').mockRejectedValueOnce(
+          new Error('PRIVATE_UPDATE_ERROR')
+        );
+        const fail =
+          outboundMessageRepository.markIdempotentDeliveryFailed.bind(outboundMessageRepository);
+        vi.spyOn(outboundMessageRepository, 'markIdempotentDeliveryFailed').mockImplementationOnce(
+          async (input) => {
+            await fail(input);
+            throw new Error('PRIVATE_FAILURE_ACK');
+          }
+        );
+        expect(await deliver()).toBe(500);
+        expect(error).toHaveBeenCalledWith(
+          { code: 'PERSISTENCE_ERROR' },
+          'Failed to record transcription preparation failure'
+        );
+        expect(whatsappCloudApi.getSentMessages()).toHaveLength(0);
+        expect(await deliver()).toBe(200);
+        expect(whatsappCloudApi.getSentMessages()).toHaveLength(2);
+        expect(eventPublisher.getIntexMessageIngestEvents()).toHaveLength(1);
+        expect(JSON.stringify(error.mock.calls)).not.toContain('PRIVATE');
+      });
+
+      it('waits for a readable failure receipt before authorizing a retry', async () => {
+        vi.spyOn(messageRepository, 'updateTranscription').mockRejectedValueOnce(
+          new Error('PRIVATE_UPDATE_ERROR')
+        );
+        const authorize = vi.spyOn(outboundMessageRepository, 'authorizeIdempotentDeliveryRetry');
+        expect(await deliver()).toBe(500);
+        vi.spyOn(outboundMessageRepository, 'getIdempotentDeliveryState')
+          .mockRejectedValueOnce(new Error('PRIVATE_READ_ERROR'))
+          .mockResolvedValueOnce(err({ code: 'PERSISTENCE_ERROR', message: 'PRIVATE' }));
+        expect(await deliver()).toBe(503);
+        expect(await deliver()).toBe(503);
+        expect(authorize).not.toHaveBeenCalled();
+        expect(whatsappCloudApi.getSentMessages()).toHaveLength(0);
+        expect(await deliver()).toBe(200);
+        expect(authorize).toHaveBeenCalledTimes(1);
+        expect(whatsappCloudApi.getSentMessages()).toHaveLength(2);
+        expect(eventPublisher.getIntexMessageIngestEvents()).toHaveLength(1);
+      });
+
+      it.each([true, false])(
+        'recovers an unavailable pre-send authorization (applied=%s)',
+        async (applied) => {
+          vi.spyOn(messageRepository, 'updateTranscription').mockResolvedValueOnce(
+            err({ code: 'PERSISTENCE_ERROR', message: 'PRIVATE' })
+          );
+          const authorize =
+            outboundMessageRepository.authorizeIdempotentDeliveryRetry.bind(
+              outboundMessageRepository
+            );
+          vi.spyOn(
+            outboundMessageRepository,
+            'authorizeIdempotentDeliveryRetry'
+          ).mockImplementationOnce(async (input) => {
+            if (applied) await authorize(input);
+            throw new Error('PRIVATE_ACK_ERROR');
+          });
+          expect(await deliver()).toBe(500);
+          expect(await deliver()).toBe(503);
+          expect(whatsappCloudApi.getSentMessages()).toHaveLength(0);
+          expect(await deliver()).toBe(200);
+          expect(whatsappCloudApi.getSentMessages()).toHaveLength(2);
+          expect(eventPublisher.getIntexMessageIngestEvents()).toHaveLength(1);
+        }
+      );
+
+      it('preserves the Intex job key and sends each part once after an unconfirmed transition', async () => {
+        vi.spyOn(outboundMessageRepository, 'startPreparedDelivery').mockRejectedValueOnce(
+          new Error('lost response')
+        );
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+          expect(await deliver()).toBe(503);
+          expect(whatsappCloudApi.getSentMessages()).toHaveLength(0);
+          vi.setSystemTime(Date.now() + 31_000);
+          expect(await deliver()).toBe(200);
+          expect(await deliver()).toBe(200);
+          const events = eventPublisher.getIntexMessageIngestEvents();
+          expect(events.map(event => event.transcriptionJobId)).toEqual(['job-123', 'job-123']);
+          expect(events[1]).toEqual(events[0]);
+          expect(whatsappCloudApi.getSentMessages().map(part => part.message)).toEqual([
+            'Transcription:\n' + transcript.slice(0, 4081),
+            transcript.slice(4081),
+          ]);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it.each([{ seconds: [0, 0, 1200, 1200] }, { seconds: [0, 10, 30, 70, 150] }])(
+        'recovers a lost reservation acknowledgement at $seconds seconds',
+        async ({ seconds }) => {
+          const reserve =
+            outboundMessageRepository.reserveIdempotentDelivery.bind(outboundMessageRepository);
+          vi.spyOn(outboundMessageRepository, 'reserveIdempotentDelivery').mockImplementationOnce(
+            async (input) => {
+              await reserve(input);
+              throw new Error('lost acknowledgement');
+            }
+          );
+          vi.useFakeTimers({ toFake: ['Date'] });
+          try {
+            const start = Date.now();
+            for (const second of seconds) {
+              vi.setSystemTime(start + second * 1000);
+              expect(await deliver()).toBe(second < 30 ? 503 : 200);
+              if (second < 30) {
+                expect(eventPublisher.getIntexMessageIngestEvents()).toHaveLength(0);
+                expect(whatsappCloudApi.getSentMessages()).toHaveLength(0);
+              }
+            }
+            expect(messageRepository.getMessageSync('stored-audio-1')?.transcription?.text).toBe(
+              transcript
+            );
+            expect(eventPublisher.getIntexMessageIngestEvents().map((event) => event.text)).toEqual(
+              [transcript]
+            );
+            expect(whatsappCloudApi.getSentMessages().map((part) => part.message)).toEqual([
+              'Transcription:\n' + transcript.slice(0, 4081),
+              transcript.slice(4081),
+            ]);
+          } finally {
+            vi.useRealTimers();
+          }
+        }
+      );
+
+      it('retries only the exact receipt transaction after losing a commit acknowledgement', async () => {
+        const complete =
+          outboundMessageRepository.completeIdempotentDelivery.bind(outboundMessageRepository);
+        const commit = vi
+          .spyOn(outboundMessageRepository, 'completeIdempotentDelivery')
+          .mockImplementationOnce(async (input) => {
+            await complete(input);
+            throw new Error('PRIVATE_COMMIT_ACK');
+          });
+        expect(await deliver()).toBe(200);
+        expect(commit).toHaveBeenCalledTimes(3);
+        expect(commit.mock.calls[0]).toEqual(commit.mock.calls[1]);
+        expect(await deliver()).toBe(200);
+        expect(whatsappCloudApi.getSentMessages()).toHaveLength(2);
+        expect(outboundMessageRepository.getMessages()).toHaveLength(2);
+        expect(eventPublisher.getIntexMessageIngestEvents()).toHaveLength(1);
+      });
+
+      it('does not send without a durable reservation', async () => {
+        outboundMessageRepository.setFail(true);
+        expect(await deliver()).toBe(503);
+        expect(whatsappCloudApi.getSentMessages()).toHaveLength(0);
+        expect(eventPublisher.getIntexMessageIngestEvents()).toHaveLength(0);
+        outboundMessageRepository.setFail(false);
+        expect(await deliver()).toBe(200);
+        expect(whatsappCloudApi.getSentMessages()).toHaveLength(2);
+      });
+    });
+
     it('acks the transcription when sending the reply fails after Intex ingest', async () => {
       setStoredAudioMessage();
       whatsappCloudApi.setFailSendMessage(true);
@@ -4726,7 +5277,7 @@ describe('Pub/Sub Routes', () => {
 
     it('acks the transcription when saving reply correlation fails after sending the reply', async () => {
       setStoredAudioMessage();
-      outboundMessageRepository.setFail(true);
+      outboundMessageRepository.setFailIdempotentCompletion(true);
 
       const body = createPubSubBody({
         type: 'srt.transcription.completed',
@@ -4799,6 +5350,7 @@ describe('Pub/Sub Routes', () => {
           userId: 'user-audio',
           messageId: 'wamid.voice.1',
           sourceType: 'whatsapp_audio_transcript',
+          transcriptionJobId: 'job-123',
           text: 'Buy milk and call Joanna.',
           whatsappSender: '15551234567',
           timestamp: '2026-06-28T10:00:00.000Z',
@@ -4852,6 +5404,7 @@ describe('Pub/Sub Routes', () => {
           userId: 'user-video',
           messageId: 'wamid.video.1',
           sourceType: 'whatsapp_video_transcript',
+          transcriptionJobId: 'job-video-123',
           text: 'Video transcript text.',
           whatsappSender: '15551234567',
           timestamp: '2026-06-28T10:05:00.000Z',
@@ -4890,6 +5443,7 @@ describe('Pub/Sub Routes', () => {
           userId: 'user-video',
           messageId: 'wamid.video.1',
           sourceType: 'whatsapp_video_transcript',
+          transcriptionJobId: 'job-video-123',
           text: 'Video transcript without media kind.',
           whatsappSender: '15551234567',
           timestamp: '2026-06-28T10:05:00.000Z',

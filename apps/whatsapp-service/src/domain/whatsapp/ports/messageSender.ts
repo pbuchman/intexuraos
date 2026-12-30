@@ -7,6 +7,7 @@ import type { WhatsAppError } from './repositories.js';
 
 /** Maximum time one WhatsApp provider request may remain in flight. */
 export const WHATSAPP_MESSAGE_SEND_TIMEOUT_MS = 30_000;
+export const WHATSAPP_TEXT_BODY_MAX_LENGTH = 4096;
 
 /**
  * Result of sending a WhatsApp text message.

@@ -17,6 +17,7 @@ const incomingMessageBodySchema = {
     type: { type: 'string', enum: ['intex.message.ingest'] },
     userId: { type: 'string', minLength: 1 },
     messageId: { type: 'string', minLength: 1 },
+    transcriptionJobId: { type: 'string', minLength: 1 },
     text: { type: 'string' },
     sourceType: { type: 'string', minLength: 1 },
     sourceUrl: { type: 'string' },

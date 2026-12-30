@@ -473,6 +473,109 @@ describe('createDetectMergeConflictsOnPush', () => {
     }));
   });
 
+  it('does not request the same missing user twice through the opened-event fallback', async () => {
+    const logger = createLogger();
+    const deps = createDeps(logger);
+    deps.userServiceClient.resolveGitHubUsername.mockResolvedValue(ok(null));
+    deps.gitHubPREventRepo.findByPullRequest.mockResolvedValue(ok([
+      { eventType: 'pull_request', action: 'opened', senderLogin: 'alice' },
+    ]));
+    const detector = createDetectMergeConflictsOnPush(deps as never);
+    await detector.detectOnPush(createPushEvent('refs/heads/release/2026.03'), logger);
+
+    expect(deps.userServiceClient.resolveGitHubUsername).toHaveBeenCalledTimes(1);
+    expect(deps.sleep).not.toHaveBeenCalled();
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('tries the canonical case from the opened event after an exact-case miss', async () => {
+    const logger = createLogger();
+    const deps = createDeps(logger);
+    deps.userServiceClient.resolveGitHubUsername.mockResolvedValueOnce(ok(null));
+    deps.gitHubPREventRepo.findByPullRequest.mockResolvedValue(ok([
+      { eventType: 'pull_request', action: 'opened', senderLogin: 'Alice' },
+    ]));
+    const detector = createDetectMergeConflictsOnPush(deps as never);
+    await detector.detectOnPush(createPushEvent('refs/heads/release/2026.03'), logger);
+
+    expect(deps.userServiceClient.resolveGitHubUsername.mock.calls).toEqual([['alice'], ['Alice']]);
+    expect(deps.gitHubPRClient.getPullRequestDetails).toHaveBeenCalledTimes(1);
+  });
+
+  it('deduplicates equivalent author and bot logins after owner remapping', async () => {
+    const logger = createLogger();
+    const deps = createDeps(logger);
+    const repository = 'alice/repo';
+    deps.gitHubPRSummaryRepo.findOpenByBaseBranch.mockResolvedValue(ok([createSummary({ repository })]));
+    deps.userServiceClient.resolveGitHubUsername.mockResolvedValue(ok(null));
+    deps.gitHubPREventRepo.findByPullRequest.mockResolvedValue(ok([
+      { eventType: 'pull_request', action: 'opened', senderLogin: 'claude[bot]' },
+    ]));
+    const detector = createDetectMergeConflictsOnPush(deps as never);
+    await detector.detectOnPush({ ...createPushEvent('refs/heads/release/2026.03'), repository }, logger);
+
+    expect(deps.userServiceClient.resolveGitHubUsername.mock.calls).toEqual([['alice']]);
+  });
+
+  it('retries rate limits and timeouts on an opened-event lookup and stops after recovery', async () => {
+    const logger = createLogger();
+    const deps = createDeps(logger);
+    deps.gitHubPRSummaryRepo.findOpenByBaseBranch.mockResolvedValue(ok([createSummary({ authorLogin: null })]));
+    deps.gitHubPREventRepo.findByPullRequest.mockResolvedValue(ok([
+      { eventType: 'pull_request', action: 'opened', senderLogin: 'alice' },
+    ]));
+    deps.userServiceClient.resolveGitHubUsername
+      .mockResolvedValueOnce(err({ code: 'API_ERROR', statusCode: 429, message: 'HTTP 429' }))
+      .mockResolvedValueOnce(err({ code: 'NETWORK_ERROR', networkCode: 'ETIMEDOUT', message: 'timeout' }));
+    const detector = createDetectMergeConflictsOnPush(deps as never);
+    await detector.detectOnPush(createPushEvent('refs/heads/release/2026.03'), logger);
+
+    expect(deps.userServiceClient.resolveGitHubUsername).toHaveBeenCalledTimes(3);
+    expect(deps.sleep?.mock.calls).toEqual([[1000], [3000]]);
+    expect(deps.gitHubPRClient.getPullRequestDetails).toHaveBeenCalledTimes(1);
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('reports the same permanent opened-event lookup failure once per push', async () => {
+    const logger = createLogger();
+    const deps = createDeps(logger);
+    deps.gitHubPRSummaryRepo.findOpenByBaseBranch.mockResolvedValue(ok([
+      createSummary({ authorLogin: null }), createSummary({ pullRequestNumber: 43, authorLogin: null }),
+    ]));
+    deps.gitHubPREventRepo.findByPullRequest
+      .mockResolvedValueOnce(ok([{ eventType: 'pull_request', action: 'opened', senderLogin: 'alice' }]))
+      .mockResolvedValueOnce(ok([{ eventType: 'pull_request', action: 'opened', senderLogin: 'bob' }]));
+    deps.userServiceClient.resolveGitHubUsername.mockResolvedValue(err({ code: 'API_ERROR', statusCode: 401, message: 'denied' }));
+    const detector = createDetectMergeConflictsOnPush(deps as never);
+    await detector.detectOnPush(createPushEvent('refs/heads/release/2026.03'), logger);
+
+    expect(deps.sleep).not.toHaveBeenCalled();
+    expect(deps.userServiceClient.resolveGitHubUsername.mock.calls).toEqual([['alice'], ['bob']]);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(deps.gitHubPRClient.getPullRequestDetails).not.toHaveBeenCalled();
+  });
+
+  it('uses one bounded lookup retry budget across all PRs in a push', async () => {
+    const logger = createLogger();
+    const deps = createDeps(logger);
+    deps.gitHubPRSummaryRepo.findOpenByBaseBranch.mockResolvedValue(ok([
+      createSummary(), createSummary({ authorLogin: 'bob', pullRequestNumber: 43 }),
+    ]));
+    const outage = err({ code: 'NETWORK_ERROR', message: 'fetch failed' });
+    deps.userServiceClient.resolveGitHubUsername
+      .mockResolvedValueOnce(outage)
+      .mockResolvedValueOnce(ok({ userId: 'user-1' }))
+      .mockResolvedValue(outage);
+    deps.gitHubPRClient.getPullRequestDetails.mockResolvedValue(ok(createPRDetails({ mergeable: true })));
+    const detector = createDetectMergeConflictsOnPush(deps as never);
+    await detector.detectOnPush(createPushEvent('refs/heads/release/2026.03'), logger);
+
+    expect(deps.sleep?.mock.calls).toEqual([[1000], [3000], [8000], [24000]]);
+    expect(deps.userServiceClient.resolveGitHubUsername).toHaveBeenCalledTimes(6);
+    expect(deps.gitHubPRClient.getPullRequestDetails).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+  });
+
   it('skips a PR when resolving the summary author login fails and no fallback user can be found', async () => {
     const logger = createLogger();
     const deps = createDeps(logger);
@@ -1518,6 +1621,214 @@ describe('createDetectMergeConflictsOnPush', () => {
   });
 
   describe('reconcile()', () => {
+    it('recovers automatically from a deployment outage before opening a single conflict task', async () => {
+      const logger = createLogger();
+      const deps = createDeps(logger);
+      deps.gitHubPRSummaryRepo.findReconciliationCandidates.mockResolvedValue(ok([createSummary()]));
+      deps.gitHubPRClient.listAllOpenPullRequests.mockResolvedValue(ok([createOpenPRListItem(42)]));
+      const refused = err({ code: 'NETWORK_ERROR', message: 'fetch failed', networkCode: 'ECONNREFUSED' });
+      deps.userServiceClient.resolveGitHubUsername
+        .mockResolvedValueOnce(refused)
+        .mockResolvedValueOnce(refused)
+        .mockResolvedValueOnce(err({ code: 'API_ERROR', statusCode: 503, message: 'HTTP 503' }))
+        .mockResolvedValueOnce(refused);
+
+      const detector = createDetectMergeConflictsOnPush(deps as never);
+      const result = await detector.reconcile(logger);
+
+      expect(result).toMatchObject({ skipped: 0, conflictWorkflowsTriggered: 1 });
+      expect(deps.sleep?.mock.calls).toEqual([[1000], [3000], [8000], [24000]]);
+      expect(deps.codeTaskRepo.create).toHaveBeenCalledTimes(1);
+      expect(deps.gitHubPRClient.postPRComment).toHaveBeenCalledTimes(1);
+      expect(logger.warn).not.toHaveBeenCalled();
+    });
+
+    it('bounds a persistent HTTP outage across repositories and reports only safe attempt evidence', async () => {
+      const logger = createLogger();
+      const deps = createDeps(logger);
+      deps.gitHubPRSummaryRepo.findReconciliationCandidates.mockResolvedValue(ok([
+        createSummary({ authorLogin: 'private-login' }),
+        createSummary({ authorLogin: 'another-login', pullRequestNumber: 43 }),
+        createSummary({ authorLogin: 'third-login', repository: 'another/repo' }),
+      ]));
+      deps.gitHubPREventRepo.findByPullRequest.mockResolvedValue(ok([
+        { eventType: 'pull_request', action: 'opened', senderLogin: 'private-login' },
+      ]));
+      deps.userServiceClient.resolveGitHubUsername
+        .mockResolvedValueOnce(err({ code: 'NETWORK_ERROR', message: 'private-network-error', networkCode: 'ECONNREFUSED' }))
+        .mockResolvedValueOnce(err({ code: 'NETWORK_ERROR', message: 'fetch failed' }))
+        .mockResolvedValue(err({ code: 'API_ERROR', statusCode: 502, message: 'private-api-error' }));
+
+      const detector = createDetectMergeConflictsOnPush(deps as never);
+      const result = await detector.reconcile(logger);
+
+      expect(result).toMatchObject({ processed: 3, skipped: 3, mergeConflictRefreshed: 0 });
+      expect(deps.userServiceClient.resolveGitHubUsername.mock.calls).toEqual([
+        ...Array.from({ length: 5 }, () => ['private-login']), ['another-login'], ['third-login'],
+      ]);
+      expect(deps.sleep?.mock.calls).toEqual([[1000], [3000], [8000], [24000]]);
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      expect(logger.warn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          statusCode: 502,
+          _sentryTags: expect.objectContaining({
+            'github.operation': 'resolveGitHubUsername',
+            'github.attempt_count': '5',
+            'github.attempt_1': expect.stringMatching(/^ECONNREFUSED;duration_ms=\d+;retry_delay_ms=1000$/),
+            'github.attempt_2': expect.stringMatching(/^NETWORK_ERROR;duration_ms=\d+;retry_delay_ms=3000$/),
+            'github.attempt_5': expect.stringMatching(/^HTTP_502;duration_ms=\d+;retry_delay_ms=0$/),
+            'github.disposition': 'defer_to_next_reconcile',
+          }),
+        }),
+        'Failed to resolve GitHub username for conflict detection'
+      );
+      expect(JSON.stringify(vi.mocked(logger.warn).mock.calls)).not.toContain('private-');
+    });
+
+    it('defers remaining uncached lookups after a persistent connection failure', async () => {
+      const logger = createLogger();
+      const deps = createDeps(logger);
+      deps.gitHubPRSummaryRepo.findReconciliationCandidates.mockResolvedValue(ok([
+        createSummary({ authorLogin: 'alice' }),
+        createSummary({ authorLogin: 'bob', pullRequestNumber: 43 }),
+        createSummary({ authorLogin: 'charlie', repository: 'another/repo' }),
+      ]));
+      deps.userServiceClient.resolveGitHubUsername.mockResolvedValue(
+        err({ code: 'NETWORK_ERROR', networkCode: 'ECONNREFUSED', message: 'fetch failed' })
+      );
+      const result = await createDetectMergeConflictsOnPush(deps as never).reconcile(logger);
+      expect(result).toMatchObject({ processed: 3, skipped: 3, mergeConflictRefreshed: 0 });
+      expect(deps.userServiceClient.resolveGitHubUsername).toHaveBeenCalledTimes(5);
+      expect(deps.sleep?.mock.calls).toEqual([[1000], [3000], [8000], [24000]]);
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      expect(deps.userServiceClient.getOAuthToken).not.toHaveBeenCalled();
+    });
+
+    it('keeps processing the healthy owner when one user record repeatedly returns HTTP 502', async () => {
+      const logger = createLogger();
+      const deps = createDeps(logger);
+      deps.gitHubPRSummaryRepo.findReconciliationCandidates.mockResolvedValue(ok([
+        createSummary({ authorLogin: 'alice' }),
+        createSummary({ authorLogin: 'bob', pullRequestNumber: 43 }),
+      ]));
+      deps.gitHubPRClient.listAllOpenPullRequests.mockResolvedValue(ok([createOpenPRListItem(42), createOpenPRListItem(43)]));
+      deps.userServiceClient.resolveGitHubUsername.mockImplementation(async (login: string) =>
+        login === 'alice'
+          ? err({ code: 'API_ERROR', statusCode: 502, message: 'private record failure' })
+          : ok({ userId: 'owner-bob' })
+      );
+      const result = await createDetectMergeConflictsOnPush(deps as never).reconcile(logger);
+      expect(deps.userServiceClient.resolveGitHubUsername.mock.calls).toEqual([
+        ['alice'], ['alice'], ['alice'], ['alice'], ['alice'], ['bob'],
+      ]);
+      expect(deps.sleep?.mock.calls).toEqual([[1000], [3000], [8000], [24000]]);
+      expect(result).toMatchObject({ conflictWorkflowsTriggered: 1, skipped: 1 });
+      expect(deps.gitHubPRSummaryRepo.upsert).not.toHaveBeenCalledWith(
+        expect.objectContaining({ pullRequestNumber: 42, mergeConflictStatus: 'conflicting' })
+      );
+      expect(deps.gitHubPRSummaryRepo.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({ pullRequestNumber: 43, managedConflictTaskOwnerUserId: 'owner-bob' })
+      );
+      expect(deps.codeTaskRepo.create).toHaveBeenCalledTimes(1);
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([401, 403, 400, 200])('does not retry a permanent HTTP %i failure or block a different user', async (statusCode) => {
+      const logger = createLogger();
+      const deps = createDeps(logger);
+      deps.gitHubPRSummaryRepo.findReconciliationCandidates.mockResolvedValue(ok([
+        createSummary({ authorLogin: 'alice' }),
+        createSummary({ authorLogin: 'bob', pullRequestNumber: 43 }),
+      ]));
+      deps.gitHubPRClient.listAllOpenPullRequests.mockResolvedValue(ok([createOpenPRListItem(42), createOpenPRListItem(43)]));
+      deps.userServiceClient.resolveGitHubUsername.mockImplementation(async (login: string) =>
+        login === 'alice'
+          ? err({ code: 'API_ERROR', statusCode, message: 'private details' })
+          : ok({ userId: 'user-1' })
+      );
+      const detector = createDetectMergeConflictsOnPush(deps as never);
+      const result = await detector.reconcile(logger);
+
+      expect(deps.sleep).not.toHaveBeenCalled();
+      expect(deps.userServiceClient.resolveGitHubUsername.mock.calls).toEqual([['alice'], ['bob']]);
+      expect(result).toMatchObject({ conflictWorkflowsTriggered: 1, skipped: 1 });
+      expect(deps.gitHubPRSummaryRepo.upsert).not.toHaveBeenCalledWith(
+        expect.objectContaining({ pullRequestNumber: 42, mergeConflictStatus: 'conflicting' })
+      );
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      expect(logger.warn).toHaveBeenCalledWith(
+        expect.objectContaining({ statusCode, _sentryTags: expect.objectContaining({ 'github.attempt_count': '1' }) }),
+        'Failed to resolve GitHub username for conflict detection'
+      );
+    });
+
+    it('does not consume an unresolved transition and dispatches once on the next healthy sweep', async () => {
+      const logger = createLogger();
+      const deps = createDeps(logger);
+      const summaries = [
+        createSummary({ pullRequestNumber: 9, mergeConflictStatus: 'conflicting' }),
+        createSummary({ pullRequestNumber: 10, authorLogin: 'bob', mergeConflictStatus: 'clean' }),
+      ];
+      // Each call simulates the next eligible scheduler tick, reflecting prior status writes.
+      deps.gitHubPRSummaryRepo.findReconciliationCandidates.mockImplementation(async () =>
+        ok(summaries.map(summary => ({ ...summary, lastConflictCheckedAt: null })))
+      );
+      deps.gitHubPRSummaryRepo.upsert.mockImplementation(async (patch: Partial<GitHubPRSummary>) => {
+        const summary = summaries.find(s => s.pullRequestNumber === patch.pullRequestNumber);
+        if (summary !== undefined) Object.assign(summary, patch);
+        return ok(undefined);
+      });
+      deps.gitHubPRClient.listAllOpenPullRequests.mockResolvedValue(ok([createOpenPRListItem(9), createOpenPRListItem(10)]));
+      deps.userServiceClient.resolveGitHubUsername.mockImplementation(async (login: string) =>
+        login === 'alice' ? ok({ userId: 'user-1' }) : err({ code: 'NETWORK_ERROR', message: 'fetch failed' })
+      );
+      const detector = createDetectMergeConflictsOnPush(deps as never);
+      expect(await detector.reconcile(logger)).toMatchObject({
+        skipped: 1, mergeConflictRefreshed: 0, conflictWorkflowsTriggered: 0,
+      });
+      expect(summaries[1]?.mergeConflictStatus).toBe('clean');
+      expect(deps.codeTaskRepo.create).not.toHaveBeenCalled();
+      expect(deps.gitHubPRClient.postPRComment).not.toHaveBeenCalled();
+
+      deps.userServiceClient.resolveGitHubUsername.mockResolvedValue(ok({ userId: 'user-1' }));
+      expect(await detector.reconcile(logger)).toMatchObject({
+        skipped: 0, mergeConflictRefreshed: 1, conflictWorkflowsTriggered: 1,
+      });
+      expect(summaries[1]?.mergeConflictStatus).toBe('conflicting');
+      expect(await detector.reconcile(logger)).toMatchObject({ conflictWorkflowsTriggered: 0 });
+      expect(deps.codeTaskRepo.create).toHaveBeenCalledTimes(1);
+      expect(deps.gitHubPRClient.postPRComment).toHaveBeenCalledTimes(1);
+    });
+
+    it('defers a resolution when the managed token is unavailable without changing owner', async () => {
+      const logger = createLogger();
+      const deps = createDeps(logger);
+      deps.gitHubPRSummaryRepo.findReconciliationCandidates.mockResolvedValue(ok([
+        createSummary({ pullRequestNumber: 9 }),
+        createSummary({
+          pullRequestNumber: 10, mergeConflictStatus: 'conflicting',
+          managedConflictTaskOwnerUserId: 'owner', managedConflictCommentId: 123,
+        }),
+      ]));
+      deps.gitHubPRClient.listAllOpenPullRequests.mockResolvedValue(ok([createOpenPRListItem(9), createOpenPRListItem(10)]));
+      deps.gitHubPRClient.getPullRequestDetails.mockResolvedValue(ok(createPRDetails({ mergeable: true })));
+      deps.userServiceClient.getOAuthToken
+        .mockResolvedValueOnce(ok({ accessToken: 'repo-token' }))
+        .mockResolvedValueOnce(err({ code: 'NETWORK_ERROR', message: 'private-error' }));
+      const detector = createDetectMergeConflictsOnPush(deps as never);
+      expect(await detector.reconcile(logger)).toMatchObject({
+        skipped: 1, mergeConflictRefreshed: 0, conflictWorkflowsTriggered: 0,
+      });
+      expect(deps.gitHubPRSummaryRepo.upsert).not.toHaveBeenCalledWith(
+        expect.objectContaining({ pullRequestNumber: 10, mergeConflictStatus: 'clean' })
+      );
+      expect(deps.userServiceClient.getOAuthToken.mock.calls).toEqual([['user-1', 'github'], ['owner', 'github']]);
+      expect(deps.gitHubPRClient.updateIssueComment).not.toHaveBeenCalled();
+      expect(JSON.stringify(vi.mocked(logger.info).mock.calls)).not.toContain('private-error');
+      expect(await detector.reconcile(logger)).toMatchObject({ conflictWorkflowsTriggered: 1 });
+      expect(deps.gitHubPRClient.updateIssueComment).toHaveBeenCalledTimes(1);
+    });
+
     it('returns empty result when findReconciliationCandidates fails', async () => {
       const logger = createLogger();
       const deps = createDeps(logger);

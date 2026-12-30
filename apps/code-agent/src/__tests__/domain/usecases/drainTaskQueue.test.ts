@@ -1643,6 +1643,7 @@ describe('drainTaskQueue', () => {
     };
     const task = createMockTask({
       agentType: 'sentry',
+      retriedFrom: 'task-original-sentry',
       sentryIssue,
     });
     mockCodeTaskRepo.listQueuedByAge.mockResolvedValue(ok([task]));
@@ -1657,6 +1658,7 @@ describe('drainTaskQueue', () => {
     expect(mockTaskDispatcher.dispatch).toHaveBeenCalledWith(
       expect.objectContaining({
         agentType: 'sentry',
+        retriedFrom: 'task-original-sentry',
         sentryIssue,
       })
     );

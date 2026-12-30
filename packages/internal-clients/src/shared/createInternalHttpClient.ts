@@ -46,8 +46,8 @@ export interface InternalHttpClientRequest {
   requestId?: string | undefined;
   extraHeaders?: Record<string, string> | undefined;
   allowRawSuccess?: boolean | undefined;
-  /** Preserve a successful response body for a stricter domain-owned envelope decoder. */
-  responseMode?: 'envelope' | 'raw' | undefined;
+  /** Raw modes preserve the success envelope as-is or alongside its HTTP status. */
+  responseMode?: 'envelope' | 'raw' | 'raw-with-status' | undefined;
   skipSentry?: boolean | undefined;
   /** Suppress route identifiers and raw transport errors for private control-plane calls. */
   privateRequest?: boolean | undefined;
@@ -162,6 +162,9 @@ export function createInternalHttpClient(cfg: InternalHttpClientConfig): Interna
 
       if (args.responseMode === 'raw') {
         return { ok: true, value: body as T };
+      }
+      if (args.responseMode === 'raw-with-status') {
+        return { ok: true, value: { status: response.status, body } as T };
       }
 
       const envelope = unwrapEnvelope<T>(body);

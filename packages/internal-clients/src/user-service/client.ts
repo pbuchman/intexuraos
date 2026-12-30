@@ -21,7 +21,11 @@ import {
   type LlmGenerateClient,
   type GenerateOptions,
 } from '@intexuraos/llm-factory';
-import { createInternalHttpClient } from '../shared/createInternalHttpClient.js';
+import { z } from 'zod';
+import {
+  createInternalHttpClient,
+  type InternalHttpClientError,
+} from '../shared/createInternalHttpClient.js';
 
 import type {
   UserServiceConfig,
@@ -50,9 +54,14 @@ export type {
   IntexAgentRuntimeSettingsV1,
 } from './types.js';
 
-const runtimeSettingsTransportLogger = {
+const privateTransportLogger = {
   warn: (): void => undefined,
 };
+
+const gitHubUsernameResponse = z.object({
+  success: z.literal(true),
+  data: z.object({ userId: z.string().regex(/\S/) }),
+});
 
 function hasOnlyOwnKeys(value: object, expectedKeys: readonly string[]): boolean {
   const ownKeys = Object.keys(value);
@@ -287,10 +296,10 @@ export function createUserServiceClient(
   config: UserServiceConfig
 ): UserServiceClient & IntexAgentRuntimeSettingsClient {
   const { logger } = config;
-  const runtimeSettingsHttp = createInternalHttpClient({
+  const privateHttp = createInternalHttpClient({
     baseUrl: config.baseUrl,
     token: config.internalAuthToken,
-    logger: runtimeSettingsTransportLogger,
+    logger: privateTransportLogger,
     defaultTimeoutMs: 30_000,
   });
 
@@ -298,7 +307,7 @@ export function createUserServiceClient(
     async resolveIntexAgentRuntimeSettings(
       userId: string
     ): Promise<Result<IntexAgentRuntimeSettingsV1, IntexAgentRuntimeSettingsClientError>> {
-      const response = await runtimeSettingsHttp.request<unknown>({
+      const response = await privateHttp.request<unknown>({
         method: 'GET',
         path: `/internal/users/${encodeURIComponent(userId)}/settings/intex-agent-runtime`,
         timeoutMs: 30_000,
@@ -556,20 +565,36 @@ export function createUserServiceClient(
     async resolveGitHubUsername(
       gitHubUsername: string
     ): Promise<Result<{ userId: string } | null, UserServiceError>> {
-      try {
-        const response = await fetch(
-          `${config.baseUrl}/internal/users/by-github-username/${encodeURIComponent(gitHubUsername)}`,
-          { headers: { 'X-Internal-Auth': config.internalAuthToken } }
-        );
-        if (response.status === 404) return ok(null);
-        if (!response.ok) {
-          return err({ code: 'API_ERROR', message: `HTTP ${String(response.status)}` });
+      const request = await privateHttp.request<{ status: number; body: unknown }>({
+        path: `/internal/users/by-github-username/${encodeURIComponent(gitHubUsername)}`,
+        method: 'GET',
+        timeoutMs: 2000,
+        privateRequest: true,
+        responseMode: 'raw-with-status',
+      });
+      if (!request.ok) {
+        // Raw modes do not decode envelopes. Never forward the response body.
+        const error = request.error as Extract<
+          InternalHttpClientError,
+          { code: 'NETWORK_ERROR' | 'TIMEOUT' | 'API_ERROR' }
+        >;
+        if (error.code === 'TIMEOUT') {
+          return err({ code: 'NETWORK_ERROR', networkCode: 'ETIMEDOUT', message: error.message });
         }
-        const body = (await response.json()) as { success: boolean; data: { userId: string } };
-        return ok({ userId: body.data.userId });
-      } catch (error) {
-        return err({ code: 'NETWORK_ERROR', message: getErrorMessage(error) });
+        if (error.code === 'NETWORK_ERROR') return err(error);
+        if (error.status === 404) return ok(null);
+        return err({ code: 'API_ERROR', statusCode: error.status, message: error.message });
       }
+      const { status: statusCode, body } = request.value;
+      const parsed = gitHubUsernameResponse.safeParse(body);
+      if (!parsed.success) {
+        return err({
+          code: 'API_ERROR',
+          statusCode,
+          message: 'Invalid GitHub username lookup response',
+        });
+      }
+      return ok(parsed.data.data);
     },
 
     async getUserTimezone(

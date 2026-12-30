@@ -397,6 +397,31 @@ describe('resolveGitHubAccessContext', () => {
     expect(deps.userServiceClient.resolveGitHubUsername).not.toHaveBeenCalled();
   });
 
+  it('backs off before a standalone author lookup retries without an injected clock', async () => {
+    vi.useFakeTimers();
+    try {
+      const { userServiceClient, gitHubPREventRepo, allowedBots } = createDetectDeps();
+      const lookup = vi.fn()
+        .mockResolvedValueOnce(err({ code: 'NETWORK_ERROR', message: 'unavailable' }))
+        .mockResolvedValueOnce(ok({ userId: 'owner' }));
+      userServiceClient.resolveGitHubUsername = lookup;
+      const resolving = resolveGitHubAccessContext(
+        { userServiceClient, gitHubPREventRepo, allowedBots },
+        createSummary({ authorLogin: 'alice' }),
+        createLogger()
+      );
+      await vi.advanceTimersByTimeAsync(999);
+      expect(lookup).toHaveBeenCalledTimes(1);
+      expect(userServiceClient.getOAuthToken).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await resolving).toEqual({ userId: 'owner', token: 'oauth-token' });
+      expect(lookup).toHaveBeenCalledTimes(2);
+      expect(userServiceClient.getOAuthToken).toHaveBeenCalledWith('owner', 'github');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('returns null when no user can be resolved at all', async () => {
     const deps = createDetectDeps();
     deps.userServiceClient.resolveGitHubUsername = vi.fn().mockResolvedValue(err({

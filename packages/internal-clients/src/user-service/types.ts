@@ -2,6 +2,7 @@ import type { Logger, Result } from '@intexuraos/common-core';
 import type { UsageSink } from '@intexuraos/llm-pricing';
 import type { LlmGenerateClient } from '@intexuraos/llm-factory';
 import type { ExecutableLlmProvider, IntexAgentModel } from '@intexuraos/llm-contract';
+import type { InternalHttpClientError } from '../shared/createInternalHttpClient.js';
 
 /**
  * Configuration for the user service client.
@@ -59,6 +60,9 @@ export interface UserServiceError {
     | 'TOKEN_REFRESH_FAILED'
     | 'OAUTH_NOT_CONFIGURED';
   message: string;
+  /** Optional transport evidence for GitHub username lookups. */
+  statusCode?: number;
+  networkCode?: Extract<InternalHttpClientError, { code: 'NETWORK_ERROR' }>['networkCode'];
 }
 
 export type IntexAgentRuntimeSettingsV1 =
