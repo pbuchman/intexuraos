@@ -1,6 +1,5 @@
 import { createFakeFirestore, type Firestore } from '@intexuraos/infra-firestore';
 import { describe, expect, it, vi } from 'vitest';
-import { InitialSessionReadError } from '../../../domain/ports/incomingMessageHandler.js';
 import { deduplicateTranscriptions } from '../../../infra/firestore/transcriptionReceipts.js';
 import { decodeIntexMessageIngestPush } from '../../../infra/pubsub/decoder.js';
 
@@ -21,8 +20,8 @@ describe('transcription intake', () => {
   it('processes one turn across republished jobs and independent consumers', async () => {
     const firestore = createFakeFirestore() as unknown as Firestore;
     const handle = vi.fn(async () => ({ sessionId: 'session' }));
-    const first = deduplicateTranscriptions(firestore, { handle });
-    const retry = deduplicateTranscriptions(firestore, { handle });
+    const first = deduplicateTranscriptions(firestore, async () => handle);
+    const retry = deduplicateTranscriptions(firestore, async () => handle);
     const result = await first.handle(delivery('job-123'));
     expect(await retry.handle(delivery('job-123'))).toEqual(result);
     expect(handle).toHaveBeenCalledTimes(1);
@@ -31,21 +30,27 @@ describe('transcription intake', () => {
     expect(handle).toHaveBeenCalledTimes(3);
   });
 
-  it.each([{ claimId: 'replacement' }, { sessionId: 'completed' }])(
+  it.each([{ startedAt: expect.any(String) }, { sessionId: 'completed' }])(
     'preserves a receipt changed during the initial read (%j)',
     async (change) => {
       const firestore = createFakeFirestore() as unknown as Firestore;
       const receipts = firestore.collection('intex_agent_transcription_receipts');
-      const consumer = deduplicateTranscriptions(firestore, {
-        async handle(): Promise<never> {
-          const [receipt] = (await receipts.get()).docs;
-          if (receipt === undefined) throw new Error('Missing claim');
-          await receipt.ref.update(change);
-          throw new InitialSessionReadError('offline');
-        },
+      const execute = vi.fn();
+      const winner = deduplicateTranscriptions(firestore, async () => async (): Promise<{ sessionId: string }> => {
+        if ('startedAt' in change) throw new Error('interrupted');
+        return { sessionId: 'completed' };
+      });
+      const consumer = deduplicateTranscriptions(firestore, async () => {
+        const concurrent = winner.handle(delivery('job'));
+        if ('startedAt' in change) await expect(concurrent).rejects.toThrow('interrupted');
+        else await concurrent;
+        return execute;
       });
 
-      await expect(consumer.handle(delivery('job'))).rejects.toThrow('offline');
+      const result = consumer.handle(delivery('job'));
+      if ('startedAt' in change) await expect(result).rejects.toThrow('unconfirmed');
+      else await expect(result).resolves.toEqual(change);
+      expect(execute).not.toHaveBeenCalled();
       expect((await receipts.get()).docs[0]?.data()).toMatchObject(change);
     }
   );
@@ -53,7 +58,7 @@ describe('transcription intake', () => {
   it('does not repeat an uncertain turn or acknowledge it as completed', async () => {
     const firestore = createFakeFirestore() as unknown as Firestore;
     const handle = vi.fn().mockRejectedValue(new Error('interrupted'));
-    const consumer = deduplicateTranscriptions(firestore, { handle });
+    const consumer = deduplicateTranscriptions(firestore, async () => handle);
     await expect(consumer.handle(delivery('job'))).rejects.toThrow('interrupted');
     await expect(consumer.handle(delivery('job'))).rejects.toThrow('unconfirmed');
     expect(handle).toHaveBeenCalledTimes(1);

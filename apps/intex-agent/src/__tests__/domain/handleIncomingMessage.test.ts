@@ -22,6 +22,7 @@ import type {
 import { buildUnsupportedCapabilitiesReply } from '../../domain/agent/capabilities.js';
 import {
   handleIncomingMessage,
+  prepareIncomingMessage,
   type IntexAgentRunner,
   type IntexAgentRunnerResult,
   type WhatsAppReplyPublisher,
@@ -74,17 +75,24 @@ describe('handleIncomingMessage', () => {
 
   it('retries a failed initial transcript read and completes only one turn across duplicates', async () => {
     const repo = new FakeSessionRepository();
-    const read = vi.spyOn(repo, 'findContinuableSession').mockRejectedValueOnce(new Error('offline'));
+    const firestore = createFakeFirestore() as unknown as Firestore;
+    const transactions = vi.spyOn(firestore, 'runTransaction');
+    const read = vi.spyOn(repo, 'findContinuableSession').mockImplementationOnce(async () => {
+      transactions.mockRejectedValue(new Error('cleanup unavailable'));
+      throw new Error('offline');
+    });
     const runner = new FakeRunner([
       { outcome: 'completed', toolName: 'create_note', toolResult: { id: 'note' }, reply: 'Saved.' },
     ]);
     const dependencies = deps(repo, runner, new FakeReplyPublisher());
-    const consumer = deduplicateTranscriptions(createFakeFirestore() as unknown as Firestore, {
-      handle: (input) => handleIncomingMessage(input, dependencies),
-    });
+    const consumer = deduplicateTranscriptions(firestore, (input) =>
+      prepareIncomingMessage(input, dependencies)
+    );
     const input = message({ transcriptionJobId: 'job', sourceType: 'whatsapp_audio_transcript' });
 
     await expect(consumer.handle(input)).rejects.toThrow('offline');
+    expect(transactions).not.toHaveBeenCalled();
+    transactions.mockRestore();
     expect(repo.createdSessions).toHaveLength(0);
     expect(runner.calls).toHaveLength(0);
     await expect(consumer.handle(input)).resolves.toEqual({ sessionId: 'session-1' });

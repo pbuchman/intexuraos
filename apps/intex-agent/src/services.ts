@@ -53,7 +53,7 @@ import {
   type ExternalSaveToolClient,
 } from './domain/agent/toolExecutor.js';
 import {
-  handleIncomingMessage,
+  prepareIncomingMessage,
   type HandleIncomingMessageDeps,
   type IdGenerator,
   type IntexAgentRuntimeSnapshot,
@@ -817,9 +817,9 @@ export async function initServices(config: ServiceConfig): Promise<void> {
   const { incomingMessageHandler, testConversationRunner } = composeIntexAgentExecutionServices({
     catalogClient,
     logger,
-    createOrdinaryIncomingMessageHandler: (handlerLogger) => deduplicateTranscriptions(firestore, {
-      async handle(input): ReturnType<IncomingMessageHandler['handle']> {
-        return await handleIncomingMessage(input, {
+    createOrdinaryIncomingMessageHandler: (handlerLogger) =>
+      deduplicateTranscriptions(firestore, (input) =>
+        prepareIncomingMessage(input, {
           sessionRepository,
           runner,
           replyPublisher,
@@ -835,9 +835,8 @@ export async function initServices(config: ServiceConfig): Promise<void> {
             confirmationId: () => `intex_confirmation_${randomUUID()}`,
           },
           sessionTimeoutMs: config.sessionTimeoutMs,
-        });
-      },
-    }),
+        })
+      ),
     createTestConversationRunner: (evaluatorCatalogClient) =>
       createTestConversationRunnerService({
         config,

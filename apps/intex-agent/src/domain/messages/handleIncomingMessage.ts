@@ -10,10 +10,9 @@ import type {
 } from '@intexuraos/internal-clients';
 import { isIntexAgentModel, type IntexAgentModel } from '@intexuraos/llm-contract';
 import type { WhatsAppInteractiveButton } from '@intexuraos/whatsapp-pubsub-client';
-import {
-  InitialSessionReadError,
-  type IntexIncomingMessage,
-  type IncomingMessageHandlerResult,
+import type {
+  IntexIncomingMessage,
+  IncomingMessageHandlerResult,
 } from '../ports/incomingMessageHandler.js';
 import type { SessionRepository } from '../ports/sessionRepository.js';
 import {
@@ -317,15 +316,26 @@ export async function handleIncomingMessage(
   input: IntexIncomingMessage,
   deps: HandleIncomingMessageDeps
 ): Promise<IncomingMessageHandlerResult> {
+  const execute = await prepareIncomingMessage(input, deps);
+  return await execute();
+}
+
+/** Preparation must stay read-only until the caller claims the turn. */
+export async function prepareIncomingMessage(
+  input: IntexIncomingMessage,
+  deps: HandleIncomingMessageDeps
+): Promise<() => Promise<IncomingMessageHandlerResult>> {
+  const currentSession = await deps.sessionRepository.findContinuableSession(input.userId);
+  return () => executeIncomingMessage(input, deps, currentSession);
+}
+
+async function executeIncomingMessage(
+  input: IntexIncomingMessage,
+  deps: HandleIncomingMessageDeps,
+  currentSession: IntexAgentSession | null
+): Promise<IncomingMessageHandlerResult> {
   const now = deps.clock.now();
   const normalizedUserTimestamp = normalizeSessionTimestamp(input.timestamp);
-  let currentSession: IntexAgentSession | null;
-  try {
-    currentSession = await deps.sessionRepository.findContinuableSession(input.userId);
-  } catch (error) {
-    if (input.transcriptionJobId === undefined) throw error;
-    throw new InitialSessionReadError(getErrorMessage(error), { cause: error });
-  }
 
   if (input.sourceType === 'whatsapp_button') {
     return await handleConfirmationResponse(
