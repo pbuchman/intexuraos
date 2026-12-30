@@ -4699,8 +4699,10 @@ describe('Pub/Sub Routes', () => {
         const graph = nock('https://graph.facebook.com');
         const path = '/v22.0/123456789012345/messages';
         for (let index = 1; index <= expectedParts; index++) {
-          const post = graph.post(path, (payload: TextRequest) => {
-            if (payload.text.body.length > 4096) return false;
+          let length = 0;
+          const post = graph.post(path, (payload: TextRequest | { status: string }) => {
+            if (!('text' in payload)) return false;
+            length = payload.text.body.length;
             requests.push(payload);
             return true;
           });
@@ -4720,7 +4722,12 @@ describe('Pub/Sub Routes', () => {
                 break;
             }
           } else {
-            post.reply(200, { messages: [{ id: `wamid.part.${String(index)}` }] });
+            post.reply(
+              (): nock.ReplyFnResult =>
+                length > 4096
+                  ? [400, { error: { code: 131009, message: 'Test message exceeds the limit' } }]
+                  : [200, { messages: [{ id: `wamid.part.${String(index)}` }] }]
+            );
           }
         }
         if (expectedParts > 0)
@@ -4749,6 +4756,11 @@ describe('Pub/Sub Routes', () => {
         expect(messageRepository.getMessageSync('stored-audio-1')?.transcription?.text).toBe(
           transcript
         );
+        // On the affected release show the exact rejected length, even when the
+        // handler acknowledges the push and never makes the expected second POST.
+        expect(
+          requests.map((request) => request.text.body.length).filter((size) => size > 4096)
+        ).toEqual([]);
         graph.done();
         return requests;
       }
