@@ -1,5 +1,6 @@
 import { createFakeFirestore, type Firestore } from '@intexuraos/infra-firestore';
 import { describe, expect, it, vi } from 'vitest';
+import { InitialSessionReadError } from '../../../domain/ports/incomingMessageHandler.js';
 import { deduplicateTranscriptions } from '../../../infra/firestore/transcriptionReceipts.js';
 import { decodeIntexMessageIngestPush } from '../../../infra/pubsub/decoder.js';
 
@@ -29,6 +30,25 @@ describe('transcription intake', () => {
     await retry.handle(delivery());
     expect(handle).toHaveBeenCalledTimes(3);
   });
+
+  it.each([{ claimId: 'replacement' }, { sessionId: 'completed' }])(
+    'preserves a receipt changed during the initial read (%j)',
+    async (change) => {
+      const firestore = createFakeFirestore() as unknown as Firestore;
+      const receipts = firestore.collection('intex_agent_transcription_receipts');
+      const consumer = deduplicateTranscriptions(firestore, {
+        async handle(): Promise<never> {
+          const [receipt] = (await receipts.get()).docs;
+          if (receipt === undefined) throw new Error('Missing claim');
+          await receipt.ref.update(change);
+          throw new InitialSessionReadError('offline');
+        },
+      });
+
+      await expect(consumer.handle(delivery('job'))).rejects.toThrow('offline');
+      expect((await receipts.get()).docs[0]?.data()).toMatchObject(change);
+    }
+  );
 
   it('does not repeat an uncertain turn or acknowledge it as completed', async () => {
     const firestore = createFakeFirestore() as unknown as Firestore;

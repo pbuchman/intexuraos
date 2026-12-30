@@ -38,3 +38,6 @@ export interface IncomingMessageHandlerResult {
 export interface IncomingMessageHandler {
   handle(input: IntexIncomingMessage): Promise<IncomingMessageHandlerResult>;
 }
+
+/** Only raised before any session changes, replies or tool executions. */
+export class InitialSessionReadError extends Error {}

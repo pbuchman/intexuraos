@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { Firestore } from '@intexuraos/infra-firestore';
-import type { IncomingMessageHandler } from '../../domain/ports/incomingMessageHandler.js';
+import { InitialSessionReadError, type IncomingMessageHandler } from '../../domain/ports/incomingMessageHandler.js';
 
 export function deduplicateTranscriptions(
   firestore: Firestore,
@@ -16,10 +16,11 @@ export function deduplicateTranscriptions(
         .update(JSON.stringify([input.userId, input.messageId, input.transcriptionJobId]))
         .digest('hex');
       const ref = firestore.collection('intex_agent_transcription_receipts').doc(id);
+      const claimId = randomUUID();
       const sessionId = await firestore.runTransaction(async (transaction) => {
         const snapshot = await transaction.get(ref);
         if (!snapshot.exists) {
-          transaction.set(ref, { startedAt: new Date().toISOString() });
+          transaction.set(ref, { claimId, startedAt: new Date().toISOString() });
           return undefined;
         }
         const previous: unknown = snapshot.data()?.['sessionId'];
@@ -30,7 +31,21 @@ export function deduplicateTranscriptions(
       });
       if (sessionId !== undefined) return { sessionId };
 
-      const result = await handler.handle(input);
+      let result;
+      try {
+        result = await handler.handle(input);
+      } catch (error) {
+        if (error instanceof InitialSessionReadError) {
+          // A delayed cleanup must never delete a replacement or completed claim.
+          await firestore.runTransaction(async (transaction) => {
+            const receipt = (await transaction.get(ref)).data();
+            if (receipt?.['claimId'] === claimId && receipt['sessionId'] === undefined) {
+              transaction.delete(ref);
+            }
+          });
+        }
+        throw error;
+      }
       await ref.update({ sessionId: result.sessionId });
       return result;
     },

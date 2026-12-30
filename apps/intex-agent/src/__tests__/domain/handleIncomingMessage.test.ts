@@ -1,3 +1,5 @@
+import { createFakeFirestore, type Firestore } from '@intexuraos/infra-firestore';
+import { deduplicateTranscriptions } from '../../infra/firestore/transcriptionReceipts.js';
 import { err, ok } from '@intexuraos/common-core';
 import { IntexAgentModels } from '@intexuraos/llm-contract';
 import type { IntexAgentRuntimeSettingsV1 } from '@intexuraos/internal-clients';
@@ -60,6 +62,38 @@ function message(overrides: Partial<IntexIncomingMessage> = {}): IntexIncomingMe
 }
 
 describe('handleIncomingMessage', () => {
+  it('propagates the original session read error for ordinary messages', async () => {
+    const repo = new FakeSessionRepository();
+    const failure = new Error('offline');
+    vi.spyOn(repo, 'findContinuableSession').mockRejectedValueOnce(failure);
+
+    await expect(
+      handleIncomingMessage(message(), deps(repo, new FakeRunner([]), new FakeReplyPublisher()))
+    ).rejects.toBe(failure);
+  });
+
+  it('retries a failed initial transcript read and completes only one turn across duplicates', async () => {
+    const repo = new FakeSessionRepository();
+    const read = vi.spyOn(repo, 'findContinuableSession').mockRejectedValueOnce(new Error('offline'));
+    const runner = new FakeRunner([
+      { outcome: 'completed', toolName: 'create_note', toolResult: { id: 'note' }, reply: 'Saved.' },
+    ]);
+    const dependencies = deps(repo, runner, new FakeReplyPublisher());
+    const consumer = deduplicateTranscriptions(createFakeFirestore() as unknown as Firestore, {
+      handle: (input) => handleIncomingMessage(input, dependencies),
+    });
+    const input = message({ transcriptionJobId: 'job', sourceType: 'whatsapp_audio_transcript' });
+
+    await expect(consumer.handle(input)).rejects.toThrow('offline');
+    expect(repo.createdSessions).toHaveLength(0);
+    expect(runner.calls).toHaveLength(0);
+    await expect(consumer.handle(input)).resolves.toEqual({ sessionId: 'session-1' });
+    await expect(consumer.handle(input)).resolves.toEqual({ sessionId: 'session-1' });
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(repo.createdSessions).toHaveLength(1);
+    expect(runner.calls).toHaveLength(1);
+  });
+
   it('publishes an acknowledgment separately from a successful final calendar response', async () => {
     const repo = new FakeSessionRepository();
     const replies = new FakeReplyPublisher();

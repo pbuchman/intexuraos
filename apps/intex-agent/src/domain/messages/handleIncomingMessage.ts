@@ -10,9 +10,10 @@ import type {
 } from '@intexuraos/internal-clients';
 import { isIntexAgentModel, type IntexAgentModel } from '@intexuraos/llm-contract';
 import type { WhatsAppInteractiveButton } from '@intexuraos/whatsapp-pubsub-client';
-import type {
-  IntexIncomingMessage,
-  IncomingMessageHandlerResult,
+import {
+  InitialSessionReadError,
+  type IntexIncomingMessage,
+  type IncomingMessageHandlerResult,
 } from '../ports/incomingMessageHandler.js';
 import type { SessionRepository } from '../ports/sessionRepository.js';
 import {
@@ -318,7 +319,13 @@ export async function handleIncomingMessage(
 ): Promise<IncomingMessageHandlerResult> {
   const now = deps.clock.now();
   const normalizedUserTimestamp = normalizeSessionTimestamp(input.timestamp);
-  const currentSession = await deps.sessionRepository.findContinuableSession(input.userId);
+  let currentSession: IntexAgentSession | null;
+  try {
+    currentSession = await deps.sessionRepository.findContinuableSession(input.userId);
+  } catch (error) {
+    if (input.transcriptionJobId === undefined) throw error;
+    throw new InitialSessionReadError(getErrorMessage(error), { cause: error });
+  }
 
   if (input.sourceType === 'whatsapp_button') {
     return await handleConfirmationResponse(
